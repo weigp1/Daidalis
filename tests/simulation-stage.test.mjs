@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {alignmentReport,modelicaVariableNames,deriveBindings,deriveDrive,buildRecordedManifest,recordedManifestPath} from '../shared/recorded-manifest.mjs';
-import {recordedProvenance,simulationStatus,unmatchedColumns,bucketMinMax,driveFlags,elementsFromGraph,flowEdgesFromGraph,formatClock,matchSignals,recordedBanner,renderSimulationStage,shortName,signalBindings,signalUnits,stageInput,structureFromSource,tableFromCsv} from '../public/simulation-stage.mjs';
+import {playbackRate,trajectoryData,playbackIndex,signalSummaries,recordedProvenance,simulationStatus,unmatchedColumns,bucketMinMax,driveFlags,elementsFromGraph,flowEdgesFromGraph,formatClock,matchSignals,recordedBanner,renderSimulationStage,shortName,signalBindings,signalUnits,stageInput,structureFromSource,tableFromCsv} from '../public/simulation-stage.mjs';
 
 const source=readFileSync(new URL('./fixtures/model-visualization/connected-demo.sysml',import.meta.url),'utf8');
 
@@ -205,4 +205,77 @@ test('alignment reports matches, orphan signals and orphan elements',()=>{
  const columns=alignmentReport({sysml:'part tank;',columns:['time','plant.tank']});
  assert.equal(columns.aligned,true);
  assert.equal(columns.kind,'columns');
+});
+
+test('recordings use the complete time range beyond the document preview limit',()=>{
+ const csv='time,x\n'+Array.from({length:2501},(_,i)=>i+','+i).join('\n');
+ const table=tableFromCsv(csv);
+ assert.equal(table.rows.length,2501);
+ assert.equal(trajectoryData(table).end,2500);
+ assert.equal(trajectoryData(table),trajectoryData(table));
+ assert.throws(()=>tableFromCsv('time,x\n'+'0,1\n'.repeat(20001)),/回放上限/);
+});
+
+test('elapsed playback respects nonuniform times, duplicates and a nonzero start',()=>{
+ const data=trajectoryData(tableFromCsv('time,x\n-2,1\n-1,2\n-1,3\n1,4\n10,5'));
+ assert.equal(playbackIndex(data,0,0.9),0);
+ assert.equal(playbackIndex(data,0,1),2);
+ assert.equal(playbackIndex(data,2,2),3);
+ assert.equal(playbackIndex(data,0,100),4);
+ for(const csv of ['time,x\n1,1\n0,2\n3,3','time,x\n0,1\n,2\n1,3','x\n1\n2\n3']){
+  const fallback=trajectoryData(tableFromCsv(csv));
+  assert.equal(fallback.timed,false);
+  assert.equal(playbackIndex(fallback,0,.15),1);
+ }
+});
+
+test('missing measurements leave gaps, never a zero or a substituted endpoint',()=>{
+ const table=tableFromCsv('time,x\n0,5\n1,6\n2,\n3,8\n4,9\n5, ');
+ const [signal]=signalSummaries(table).signals;
+ assert.equal(signal.min,5);
+ assert.equal(signal.last,null);
+ assert.equal(signal.delta,null);
+ const html=renderSimulationStage({table,checks:[{variable:'x',passed:false}]},{scope:'timeline'});
+ assert.match(html,/1 项未通过/);
+ assert.match(html,/缺失 2 个采样/);
+ assert.equal(html.match(/<polyline/g).length,2);
+ assert.doesNotMatch(html,/NaN|Infinity/);
+});
+
+test('closed loop meets the original requirements and settles without clipping',()=>{
+ const read=name=>readFileSync(new URL('../examples/electric-sedan/'+name,import.meta.url),'utf8');
+ const table=tableFromCsv(read('trajectory.csv'));
+ const data=trajectoryData(table);
+ assert.equal(data.end,60);
+ assert.equal(playbackIndex(data,0,8),100);
+ const html=renderSimulationStage({...JSON.parse(read('Sedan.recorded.json')),table,recorded:true,sampleIndex:100,speed:2});
+ assert.match(html,/data-signal-now="inverter">60000</);
+ const record=JSON.parse(read('Sedan.recorded.json'));
+ const baseline=JSON.parse(read('engineering/professional/professional_6ff354f067d04d7ebeb9d88f583ca532/result.json'));
+ assert.deepEqual(record.criteria,baseline.verification.checks.map(({status,passed,actual,samples,...rule})=>rule));
+ assert.equal(record.checks.length,8);
+ assert.ok(record.checks.every(c=>c.passed));
+ const speeds=table.rows.map(r=>Number(r.at(-1)));
+ assert.ok(Math.max(...speeds)>25);
+ assert.ok(speeds.slice(-63).every(v=>Math.abs(v-20)<.01));
+ assert.doesNotMatch(html,/未通过/);
+ assert.match(html,/data-pm-action="previous"/);
+ assert.match(html,/value="2" selected>2×/);
+});
+
+test('short and long studies fit ten seconds and explicit speeds win',()=>{
+ for(const duration of [.005,20,3600]){
+  const data=trajectoryData(tableFromCsv('time,x\n0,0\n'+duration+',1'));
+  assert.equal(playbackRate(data),duration===20?1:duration/10);
+  assert.equal(playbackRate(data,'fit'),duration/10);
+  assert.equal(playbackRate(data,2),2);
+ }
+});
+
+test('recipe units apply only to the matching live model and preserve native signal names',()=>{
+ const units={'v(out)':'V','der(x)':'m/s','body.a[1]':'m/s²'};
+ const result={integrity:{verified:true},model:{path:'test.cir'},table:tableFromCsv('time,v(out)\n0,0\n1,1')};
+ const ui={result,simulationRecipe:{units},path:'test.cir'};
+ assert.deepEqual(stageInput(ui).units,units);
+ assert.deepEqual(stageInput({...ui,path:'other.cir'}).units,{});
 });

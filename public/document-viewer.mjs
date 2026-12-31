@@ -101,7 +101,7 @@ const dataScalar = value => value == null || ['string','number','boolean'].inclu
 const dataObject = value => value && typeof value === 'object' && !Array.isArray(value);
 const dataFormat = value => value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value);
 
-export function parseDelimitedData(content, delimiter = ',') {
+export function parseDelimitedData(content, delimiter = ',', {rowLimit=DATA_ROWS}={}) {
   const input = String(content || '').replace(/^\uFEFF/,''), records = [];
   let row = [], value = '', quoted = false, afterQuote = false;
   const cell = () => {row.push(value);value = '';afterQuote = false;};
@@ -126,7 +126,7 @@ export function parseDelimitedData(content, delimiter = ',') {
     if(!/^[+-]?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(value.trim()))return value;
     const number=Number(value);return Number.isFinite(number) && (!Number.isInteger(number)||Number.isSafeInteger(number)) ? number : value;
   };
-  return {headers,rows:records.slice(0,DATA_ROWS).map(record => Object.fromEntries(headers.map((h,i)=>[h,parse(record[i])]))),rowCount:records.length,truncated:records.length>DATA_ROWS||header.length>DATA_COLUMNS};
+  return {headers,rows:records.slice(0,rowLimit).map(record => Object.fromEntries(headers.map((h,i)=>[h,parse(record[i])]))),rowCount:records.length,truncated:records.length>rowLimit||header.length>DATA_COLUMNS};
 }
 
 function flattenDataRow(record) {

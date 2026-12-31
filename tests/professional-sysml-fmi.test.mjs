@@ -204,3 +204,16 @@ test('a job without a sibling .mo carries no alignment and still runs',async t=>
   assert.equal(job.alignment,undefined);
   await f.service.wait({projectId:f.projectId,jobId:job.id},{timeoutMs:10000});
 });
+
+test('sampled FMI exports verify endpoints but cannot establish full-run aggregates',async t=>{
+ const f=await fmiFixture(t,{run:args=>{
+  const output=fmiOutput(args);
+  output.receipt.trajectory={rows:2,sourceRows:22000,sampling:'uniform-index'};
+  return output;
+ }});
+ const result=await f.runJob({checks:['initial','final','min','max','mean'].map(metric=>({
+  id:metric,variable:'x',metric,operator:'>=',expected:0
+ }))});
+ assert.deepEqual(result.verification.checks.slice(0,5).map(c=>c.passed),[true,true,null,null,null]);
+ assert.equal(result.verification.status,'unknown');
+});

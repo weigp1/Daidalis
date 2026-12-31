@@ -1,0 +1,9 @@
+{
+  "schema": "daidalis-simulation-v1",
+  "units": {"position":"m", "velocity":"m/s", "energy":"J", "der(velocity)":"m/s²"},
+  "criteria": [
+    {"id":"first-reversal","variable":"position","metric":"min","operator":"<","expected":-0.7},
+    {"id":"initial-energy","variable":"energy","metric":"initial","operator":"==","expected":2,"tolerance":1e-8},
+    {"id":"energy-loss","variable":"energy","metric":"final","operator":"<","expected":0.02}
+  ]
+}

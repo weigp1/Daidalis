@@ -1,0 +1,10 @@
+{
+  "schema":"daidalis-simulation-v1",
+  "units":{"volume":"L","outflow":"L/s","inflow":"L/s"},
+  "criteria":[
+    {"id":"empty-start","variable":"volume","metric":"initial","operator":"==","expected":0,"tolerance":1e-7},
+    {"id":"peak-storage","variable":"volume","metric":"max","operator":"==","expected":8.64664717,"tolerance":0.001},
+    {"id":"pump-off","variable":"inflow","metric":"final","operator":"==","expected":0},
+    {"id":"drained","variable":"volume","metric":"final","operator":"==","expected":1.17019644,"tolerance":0.001}
+  ]
+}

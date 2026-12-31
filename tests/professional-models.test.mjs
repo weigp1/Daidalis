@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {createStore} from '../server/store.mjs';
-import {createProfessionalModelsService,parseProfessionalCsv} from '../server/professional-models.mjs';
+import {previewIndices,createProfessionalModelsService,parseProfessionalCsv} from '../server/professional-models.mjs';
 import {PROFESSIONAL_TOOL_DEFINITIONS} from '../server/professional-tools.mjs';
 const hash=value=>crypto.createHash('sha256').update(value).digest('hex');
 const MODEL='model Thermal\n parameter Real heater=10;\n Real temperature(start=290);\nequation der(temperature)=heater/100;\nend Thermal;\n';
@@ -186,4 +186,24 @@ test('new model rejects a string null with actionable diagnostics and accepts JS
  await assert.rejects(fs.access(path.join(f.workspace,args.path)));
  const saved=await f.service.saveModel({...args,expectedHash:null});assert.equal(saved.saved,true);
  await assert.rejects(f.service.saveModel({...args,expectedHash:null}),/revision conflict/);
+});
+
+test('bounded result previews retain narrow extremes and the actual last sample',()=>{
+ const rows=Array.from({length:12973},(_,i)=>[i,i===7?123:i===43?-90:0,null]);
+ const indices=previewIndices({columns:['time','x','missing'],rows});
+ assert.ok(indices.length<=5000);
+ assert.deepEqual(indices,[...new Set(indices)].sort((a,b)=>a-b));
+ for(const index of [0,7,43,rows.length-1])assert.ok(indices.includes(index));
+});
+
+test('model listing associates only regular sibling simulation recipes',async t=>{
+ const f=await fixture(t),args={projectId:f.projectId};
+ const recipe='models/Thermal.simulation.json',file=path.join(f.workspace,recipe);
+ const list=async()=> (await f.service.listModels(args)).models[0].recipePath;
+ assert.equal(await list(),undefined);
+ await fs.symlink('Thermal.mo',file);
+ assert.equal(await list(),undefined);
+ await fs.unlink(file);
+ await fs.writeFile(file,'{}');
+ assert.equal(await list(),recipe);
 });

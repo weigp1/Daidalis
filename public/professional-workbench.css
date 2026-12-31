@@ -41,3 +41,80 @@
 .pm-detail .pm-source-actions small{font-size:11px;color:var(--muted,#858d7d)}
 .pm-detail .pm-pending{margin:0 0 8px}
 .pm-detail .pm-checks{margin:10px 0}
+
+/* Simulation timeline */
+.pm-stage .pm-signal-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,224px),1fr))}
+.pm-stage .pm-signal-card{--trace:#20725b;box-shadow:0 2px 5px #193a2610;container-type:inline-size}
+.pm-stage .pm-signal-card:nth-child(3n+2){--trace:#a05817}
+.pm-stage .pm-signal-card:nth-child(3n){--trace:#3266a1}
+.pm-signal-card header strong{color:var(--trace);overflow-wrap:anywhere}
+.pm-signal-card .pm-signal-status{flex:none;border-radius:5px;padding:2px 6px;background:#edf4ec;color:#39583c}
+.pm-signal-card .pm-signal-status[data-status*="未通过"]{background:#fff0ec;color:#963d2d}
+.pm-signal-card .pm-signal-status[data-status*="待判定"]{background:#fff6e6;color:#835615}
+.pm-current{display:flex;align-items:baseline;gap:6px;margin-top:10px;font-size:11px;color:var(--muted,#626e65)}
+.pm-current b{font:600 21px/1.25 ui-monospace,monospace;color:var(--trace);overflow-wrap:anywhere}
+.pm-current .pm-signal-unit{font-size:12px}
+.pm-stage .pm-signal-card dl{grid-template-columns:repeat(2,minmax(0,1fr));border-top:1px solid var(--line,#dfe2d8);padding-top:8px}
+.pm-stage .pm-signal-card dd{white-space:normal;display:block;font-size:12px}
+@container(min-width:380px){.pm-stage .pm-signal-card dl{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.pm-spark-grid{stroke:var(--line,#dfe2d8);stroke-dasharray:3 3;fill:none}
+.pm-signal-card .pm-spark{height:auto;max-height:100px}
+.pm-signal-card .pm-spark polyline{stroke:var(--trace);stroke-linejoin:round;stroke-linecap:round}
+.pm-signal-card .pm-spark-end{fill:var(--trace);stroke:var(--panel,#fff);stroke-width:1}
+.pm-signal-card .pm-spark-cursor{stroke:var(--trace);opacity:.6}
+.pm-stage .pm-transport{border:1px solid var(--line,#dfe2d8);border-radius:10px;padding:8px 10px;background:var(--panel,#fff);box-shadow:0 2px 6px #193a2609}
+.pm-controls{display:flex;align-items:center;gap:4px}
+.pm-controls button,.pm-transport select{appearance:auto;background:var(--paper,#f4f6f2);border:1px solid var(--line,#dfe2d8);border-radius:6px;height:32px;min-width:32px;cursor:pointer;color:inherit;font-size:13px;padding:0 6px}
+.pm-controls button{font-size:22px;line-height:1}
+.pm-controls [data-pm-action="play"]{background:#245e49;color:white;font-size:13px;min-width:58px;border-color:transparent}
+.pm-controls button:hover:not(:disabled){filter:brightness(.92)}
+.pm-controls button:disabled{opacity:.45;cursor:default}
+.pm-stage .pm-time{grid-template-columns:auto minmax(0,1fr) 10ch auto}
+.pm-time input[type=range]{accent-color:#245e49;min-width:0;width:100%;margin:0;cursor:pointer}
+@container(max-width:510px){
+ .pm-stage .pm-transport{flex-wrap:wrap;justify-content:space-between}
+ .pm-stage .pm-time{flex-basis:100%;order:3}
+}
+.pm-criteria{margin-block:8px;font-size:13px}
+.pm-criteria label{display:flex;align-items:center;gap:6px;margin-top:8px}
+.pm-criteria input[type=checkbox]{width:auto;accent-color:#245e49}
+.pm-criteria ul{font:12px/1.8 ui-monospace,monospace;overflow-wrap:anywhere;padding-left:20px}
+.pm-timing{display:flex;flex-wrap:wrap;gap:6px 20px;color:#375e4b;background:#eff6f2;border-radius:8px;padding:9px 12px;font-size:12px;font-variant-numeric:tabular-nums}
+.pm-verification{margin-top:12px}
+.pm-verification summary{cursor:pointer;font-weight:550;font-size:13px}
+.pm-verification .pm-checks [data-check-status="failed"] td{background:#fff1ec;color:#913b28}
+.pm-verification .pm-checks [data-check-status="passed"] td:last-child{color:#286b4c}
+.pm-verification .pm-checks td:nth-child(2){font-variant-numeric:tabular-nums}
+
+/* SCAD workspace and the shared STL viewport */
+.professional-workbench.pm-scad{container-type:inline-size;overflow:auto!important;gap:10px}
+.pm-scad>*{flex:none;min-width:0}
+.pm-scad .pm-toolbar code{overflow-wrap:anywhere;color:#376457;margin-right:auto}
+.pm-scad fieldset{border:0;padding:0;margin:0;min-width:0}
+.pm-scad-fields,.pm-scad-state,.pm-camera label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pm-scad-fields{padding:10px 0 0}
+.pm-scad-fields label{display:flex;align-items:center;gap:7px;background:#f4f7f3;border-radius:7px;padding:5px 8px;max-width:100%;overflow-wrap:anywhere;font:12px monospace}
+.pm-scad-fields input[type=number]{width:84px;min-width:0;border:1px solid #d5dfd8;border-radius:5px;padding:5px}
+.pm-scad-state{color:#286653;font-size:13px}
+.pm-scad-state details{min-width:0}
+.pm-scad-state pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow:auto}
+.pm-scad-state[data-shape-stage=failed],.pm-scad-state span{color:#ac4e25}
+.pm-scad .pm-scad-body{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(310px,1fr);gap:12px;flex:1 0 auto;min-height:460px}
+.pm-scad-body .pm-detail{max-height:none;gap:8px}
+.pm-scad .pm-source-label textarea{font:13px/1.65 monospace;tab-size:2}
+.pm-scad-empty{display:grid;place-items:center;color:#56756d;border:1px dashed #c3d3cd;border-radius:12px;min-height:130px;background:radial-gradient(#d9e6e2 1px,transparent 1px) 0 0/20px 20px,#f7fbf9}
+.pm-scad .pm-focus-stage,.pm-focus-stage:has(.pm-geometry){overflow:auto}
+.pm-geometry{display:flex;flex-direction:column;min-width:0;gap:8px;flex:1 0 auto}
+.pm-geometry .pm-camera{gap:5px}
+.pm-geometry .pm-camera label{margin:0 4px;font-size:12px}
+.pm-camera input[type=range]{width:88px;accent-color:#227565}
+.pm-geometry .pm-camera button[aria-pressed=true]{background:#215f50;color:white;border-color:#215f50}
+.pm-geometry canvas,.pm-geometry img,[data-pm-shape-geometry]>img{box-sizing:border-box;width:100%;height:clamp(250px,42vh,540px);object-fit:contain;min-width:0;border-radius:9px;flex:1 0 auto}
+.pm-geometry [hidden]{display:none!important}
+.pm-geometry canvas:active{cursor:grabbing}
+.pm-geometry p{margin:0;color:#55716a;line-height:1.6;font-variant-numeric:tabular-nums}
+@container (max-width:810px){
+ .pm-scad .pm-scad-body{display:flex;flex-direction:column}
+ .pm-scad-body .pm-focus-stage{flex:none}
+ .pm-scad .pm-detail .pm-source-label textarea{min-height:220px}
+}

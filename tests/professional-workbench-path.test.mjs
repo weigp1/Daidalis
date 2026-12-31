@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createProfessionalWorkbench,inferModelName,preferredModel,renderProfessionalWorkbench} from '../public/professional-workbench.mjs';
+import {createProfessionalWorkbench,fmiOverrides,recordedCriteria,modelicaExperiment,inferModelName,preferredModel,renderProfessionalWorkbench} from '../public/professional-workbench.mjs';
 import {resolveBoundAnalysisUsage} from '../server/professional-models.mjs';
 
 test('an example project opens the system SysML ahead of its appearance file',()=>{
@@ -120,4 +120,88 @@ test('native model links cannot fetch another project or a traversal path',async
  const calls=[];const ui=createProfessionalWorkbench({getProject:()=>({id:'p1',folderPath:'/work/STF'}),api:async route=>{calls.push(route);return {};}});
  for(const path of ['/work/STF-other/model.mo','/private/secret.mo','../other/model.mo','https://example.com/model.mo'])await assert.rejects(ui.openPath(path));
  assert.equal(calls.length,0);
+});
+
+test('FMI controls bind only explicit overrides and preserve solver defaults',()=>{
+ const html=renderProfessionalWorkbench({expanded:'simulation',path:'a.sysml',fmiValues:{stopTime:3}});
+ assert.match(html,/name="fmi:stopTime"[^>]*value="3"/);
+ assert.deepEqual(fmiOverrides({'fmi:startTime':'0','fmi:stepSize':'','fmi:tolerance':'1e-6',stopTime:'10'}),{startTime:0,tolerance:1e-6});
+ assert.throws(()=>fmiOverrides({'fmi:stepSize':'0'}),/步长/);
+ assert.throws(()=>fmiOverrides({'fmi:startTime':'5','fmi:stopTime':'4'}),/时间/);
+ assert.throws(()=>fmiOverrides({'fmi:tolerance':'1'}),/容差/);
+});
+
+test('timeline starts from the end, changes speed, seeks, pauses and releases its frame',async t=>{
+ const listeners={},play={dataset:{pmAction:'play'}};
+ const host={
+  isConnected:true,innerHTML:'',contains:()=>true,
+  addEventListener(name,fn){listeners[name]=fn;},removeEventListener(){},
+  querySelector(selector){return selector==='[data-pm-action="play"]'?play:null;}
+ };
+ let tick=null;
+ const saved={};
+ for(const [name,value] of Object.entries({
+  requestAnimationFrame:fn=>{tick=fn;return 1;},cancelAnimationFrame:()=>{tick=null;},CSS:{escape:name=>name}
+ })){
+  saved[name]=globalThis[name];globalThis[name]=value;
+ }
+ const api=async route=>{
+  if(route.endsWith('/models'))return [{path:'A.sysml'}];
+  if(route.endsWith('A.recorded.json'))return {content:JSON.stringify({schema:'daidalis-recorded-trajectory-v1',csv:'a.csv'})};
+  if(route.endsWith('a.csv'))return {content:'time,x\n0,2\n1,4\n5,6\n12,8'};
+  if(route.endsWith('A.sysml'))return {path:'A.sysml',content:'package A {}'};
+  return {};
+ };
+ const ui=createProfessionalWorkbench({api,getProject:()=>({id:'p'})});
+ t.after(()=>{
+  ui.detach();
+  for(const [key,value] of Object.entries(saved))if(value===undefined)delete globalThis[key];else globalThis[key]=value;
+ });
+ const click=action=>listeners.click({preventDefault(){},target:{closest:()=>action==='play'?play:{dataset:{pmAction:action}}}});
+ const change=(name,value)=>listeners.input({target:{dataset:{},value,hasAttribute:attr=>attr===name}});
+ ui.mount(host);
+ await ui.refresh();
+ await ui.openRecorded();
+ assert.equal(ui.inspect().sampleIndex,3);
+ await click('play');
+ assert.equal(ui.inspect().sampleIndex,0);
+ tick(performance.now()+1100);
+ assert.equal(ui.inspect().sampleIndex,1);
+ change('data-pm-speed','2');
+ tick(performance.now()+2200);
+ assert.equal(ui.inspect().sampleIndex,2);
+ change('data-pm-sample','1');
+ assert.equal(tick,null);
+ assert.equal(play.textContent,'播放');
+ await click('previous');
+ assert.equal(ui.inspect().sampleIndex,0);
+ await click('next');
+ assert.equal(ui.inspect().sampleIndex,1);
+ await click('play');
+ tick(performance.now()+15000);
+ assert.equal(ui.inspect().sampleIndex,3);
+ assert.equal(ui.inspect().playing,false);
+ assert.equal(tick,null);
+ await click('play');
+ ui.detach();
+ assert.equal(tick,null);
+});
+
+test('recorded criteria forward inputs only and invalid recipes are never partially applied',()=>{
+ const rule={id:'speed',variable:'motor',operator:'<=',expected:23,metric:'final'};
+ const criteria=[{...rule,actual:12,passed:true}];
+ assert.deepEqual(recordedCriteria({criteria}),[rule]);
+ assert.deepEqual(recordedCriteria({criteria:[rule,rule]}),[]);
+ assert.deepEqual(recordedCriteria({criteria:[rule,{...rule,id:'a',expected:'23'}]}),[]);
+ const html=renderProfessionalWorkbench({expanded:'simulation',path:'a.sysml',recordedManifest:{criteria}});
+ assert.match(html,/name="useCriteria" checked/);
+ assert.match(html,/motor · 终值 &lt;= 23/);
+});
+
+test('Modelica settings prefill unambiguous numeric experiment annotations only',()=>{
+ const source='model Sedan "annotation(experiment(StopTime=999))"\n// annotation(experiment(StopTime=9))\nannotation(experiment(StartTime=0, StopTime=60, Interval=.01, Tolerance=1e-6)); end Sedan;';
+ assert.deepEqual(modelicaExperiment(source),{startTime:0,stopTime:60,numberOfIntervals:6000,tolerance:1e-6});
+ assert.deepEqual(modelicaExperiment(source+source),{});
+ assert.deepEqual(modelicaExperiment('annotation(experiment(StopTime=duration*2))'),{});
+ assert.deepEqual(modelicaExperiment('annotation(experiment(StopTime=1, Interval=0))'),{startTime:0,stopTime:1});
 });

@@ -1,0 +1,9 @@
+{
+  "schema":"daidalis-simulation-v1",
+  "units":{"v(in)":"V","v(out)":"V","i(vstep)":"A"},
+  "criteria":[
+    {"id":"source-voltage","variable":"v(in)","metric":"min","operator":"==","expected":1,"tolerance":1e-6},
+    {"id":"five-time-constants","variable":"v(out)","metric":"final","operator":"==","expected":0.99326205,"tolerance":0.0001},
+    {"id":"no-overshoot","variable":"v(out)","metric":"max","operator":"<=","expected":1}
+  ]
+}

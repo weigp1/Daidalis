@@ -5,10 +5,20 @@ const timeName=name=>/^time(?:_seconds)?$/i.test(String(name||''));
 
 export function tableFromDelimited(parsed={}){
  const columns=Array.isArray(parsed.headers)?parsed.headers:[];
- const rows=(parsed.rows||[]).map(row=>columns.map(name=>{const value=Number(row?.[name]);return Number.isFinite(value)?value:null;}));
+ const rows=(parsed.rows||[]).map(row=>columns.map(name=>{
+  const raw=row?.[name];
+  if(finite(raw))return raw;
+  if(typeof raw!=='string'||!raw.trim())return null;
+  const value=Number(raw);
+  return finite(value)?value:null;
+ }));
  return {columns,rows,rowCount:rows.length};
 }
-export function tableFromCsv(content){return tableFromDelimited(parseDelimitedData(String(content||'')));}
+export function tableFromCsv(content){
+ const parsed=parseDelimitedData(String(content||''),',',{rowLimit:20000});
+ if(parsed.truncated)throw Error('记录轨迹超过回放上限（20,000 行、40 列），请查看原始 CSV。');
+ return tableFromDelimited(parsed);
+}
 export function formatSample(value){
  if(!finite(value))return '—';
  const abs=Math.abs(value);
@@ -32,21 +42,17 @@ export function bucketMinMax(samples,bucketCount=24){
  const add=index=>{if(index>=0&&index<points.length)chosen.set(index,points[index]);};
  add(0);add(points.length-1);
  if(span!==0){
-  const groups=Array.from({length:buckets},()=>[]);
+  const groups=new Map();
   for(let index=0;index<points.length;index++){
-   let bucket=Math.floor((points[index].x-first.x)/span*buckets);
-   if(bucket>=buckets)bucket=buckets-1;
-   if(bucket<0)bucket=0;
-   groups[bucket].push(index);
+   const bucket=Math.max(0,Math.min(buckets-1,Math.floor((points[index].x-first.x)/span*buckets)));
+   const group=groups.get(bucket);
+   if(!group){groups.set(bucket,{first:index,last:index,low:index,high:index});continue;}
+   group.last=index;
+   if(points[index].y<points[group.low].y)group.low=index;
+   if(points[index].y>points[group.high].y)group.high=index;
   }
-  for(const group of groups){
-   if(!group.length)continue;
-   let low=group[0],high=group[0];
-   for(const index of group){
-    if(points[index].y<points[low].y)low=index;
-    if(points[index].y>points[high].y)high=index;
-   }
-   add(low);add(high);
+  for(const group of groups.values()){
+   add(group.first);add(group.low);add(group.high);add(group.last);
   }
  }
  return [...chosen.keys()].sort((a,b)=>a-b).map(index=>points[index]);
@@ -57,29 +63,69 @@ function comparisonsOf(receipt){
  return pools.flatMap(items=>Array.isArray(items)?items:[]).filter(item=>item&&typeof item.trajectoryColumn==='string');
 }
 
-export function signalSummaries(table={}, {checks=[], receipt=null}={}){
+// Result tables are immutable snapshots. Cache only drawing data, never verdicts.
+const trajectories=new WeakMap();
+export function trajectoryData(table){
+ if(trajectories.has(table))return trajectories.get(table);
  const columns=Array.isArray(table.columns)?table.columns:[],rows=Array.isArray(table.rows)?table.rows:[];
  const timeIndex=columns.findIndex(timeName);
- const comparisons=comparisonsOf(receipt);
- const wholeMatch=receipt?.trajectoryMatchesVerdict??receipt?.runnerReceipt?.trajectoryMatchesVerdict;
- const numeric=[];
+ const timed=timeIndex>=0&&rows.length>1&&rows.every((row,i)=>finite(row[timeIndex])&&(!i||row[timeIndex]>=rows[i-1][timeIndex]))&&rows.at(-1)[timeIndex]>rows[0][timeIndex];
+ const xAt=i=>timed?rows[i][timeIndex]:i;
+ const start=xAt(0),end=xAt(rows.length-1),signals=[];
  columns.forEach((name,column)=>{
   if(column===timeIndex)return;
-  const samples=rows.flatMap((row,index)=>{
-   const y=row?.[column],x=timeIndex>=0?row?.[timeIndex]:index;
-   return finite(x)&&finite(y)?[{x,y,index}]:[];
-  });
+  const samples=[];
+  let min=Infinity,max=-Infinity,segment=0;
+  for(let index=0;index<rows.length;index++){
+   const y=rows[index]?.[column];
+   if(!finite(y)){segment++;continue;}
+   min=Math.min(min,y);max=Math.max(max,y);
+   samples.push({x:xAt(index),y,index,segment});
+  }
   if(samples.length<2)return;
-  const first=samples[0],last=samples[samples.length-1];
-  let min=first.y,max=first.y;
-  for(const sample of samples){if(sample.y<min)min=sample.y;if(sample.y>max)max=sample.y;}
-  const related=(checks||[]).filter(check=>check?.variable===name);
-  const comparison=comparisons.find(item=>item.trajectoryColumn===name);
-  const verdict=comparison?comparison.matches===true?'与 analysis 返回值一致':comparison.matches===false?'与 analysis 返回值有差异':null:null;
-  numeric.push({name,samples,spark:bucketMinMax(samples),first:first.y,last:last.y,min,max,delta:last.y-first.y,checks:related,verdict});
+  const first=rows[0][column],last=rows.at(-1)[column];
+  signals.push({name,column,spark:bucketMinMax(samples),first,last,min,max,
+   delta:finite(first)&&finite(last)?last-first:null,missing:rows.length-samples.length});
  });
- if(numeric.length===1&&numeric[0].verdict==null&&typeof wholeMatch==='boolean')numeric[0].verdict=wholeMatch?'与 analysis 返回值一致':'与 analysis 返回值有差异';
- return {timeIndex,columns,rows,signals:numeric};
+ const data={timeIndex,columns,rows,signals,start,end,timed,xAt};
+ trajectories.set(table,data);
+ return data;
+}
+
+// Preserve real time for ordinary runs. Fit very short transients and long
+// studies to ten wall-clock seconds unless a fixed rate was explicitly chosen.
+function speedChoice(data,speed){
+ const duration=data.end-data.start;
+ return speed??(data.timed&&(duration<1||duration>600)?'fit':1);
+}
+export function playbackRate(data,speed){
+ const choice=speedChoice(data,speed);
+ return choice==='fit'?(data.end-data.start)/(data.timed?10:100):choice;
+}
+
+// Find the latest actual sample at or before the clock, including event duplicates.
+export function playbackIndex(data,origin,elapsedSeconds){
+ const target=data.xAt(origin)+elapsedSeconds*(data.timed?1:10);
+ let lo=origin,hi=data.rows.length;
+ while(lo+1<hi){
+  const mid=(lo+hi)>>>1;
+  if(data.xAt(mid)<=target)lo=mid;else hi=mid;
+ }
+ return lo;
+}
+
+export function signalSummaries(table={}, {checks=[], receipt=null}={}){
+ const data=trajectoryData(table);
+ const comparisons=comparisonsOf(receipt);
+ const wholeMatch=receipt?.trajectoryMatchesVerdict??receipt?.runnerReceipt?.trajectoryMatchesVerdict;
+ const signals=data.signals.map(signal=>{
+  const related=(checks||[]).filter(check=>check?.variable===signal.name);
+  const comparison=comparisons.find(item=>item.trajectoryColumn===signal.name);
+  const matches=comparison?comparison.matches:data.signals.length===1?wholeMatch:null;
+  const verdict=matches===true?'与 analysis 返回值一致':matches===false?'与 analysis 返回值有差异':null;
+  return {...signal,checks:related,verdict};
+ });
+ return {...data,signals};
 }
 
 const identifier=/^[A-Za-z_]\w*$/;
@@ -141,7 +187,7 @@ export function structureFromSource(source=''){
  const text=String(source||''),elements=[],edges=[];
  for(const match of text.matchAll(/\b(part|port|attribute)\s+(?:def\s+)?([A-Za-z_]\w*)/g))elements.push({name:match[2],kind:match[1]});
  for(const match of text.matchAll(/\bconnect\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s+to\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)/g))edges.push({kind:'connect',source:match[1],target:match[2]});
- for(const match of text.matchAll(/\bflow\s+(?:of\s+)?(?:([A-Za-z_]\w*)\s+)?from\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s+to\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)/g))edges.push({kind:'flow',name:match[1]||'',source:match[2],target:match[3]});
+ for(const match of text.matchAll(/\bflow\s+(?:of\s+)?(?:([A-Za-z_]\w*)\s+)?(?:of\s+[A-Za-z_]\w*\s+)?from\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s+to\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)/g))edges.push({kind:'flow',name:match[1]||'',source:match[2],target:match[3]});
  for(const match of text.matchAll(/\bflow\s+(?!of\b)(?!from\b)([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s+to\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)/g))edges.push({kind:'flow',name:'',source:match[1],target:match[2]});
  return {elements,edges};
 }
@@ -192,23 +238,32 @@ export function signalUnits(units){
  const out={};
  if(!units||typeof units!=='object'||Array.isArray(units))return out;
  for(const [name,unit] of Object.entries(units)){
-  if(!/^[A-Za-z_]\w*$/.test(name)||typeof unit!=='string')continue;
+  if(!/^[A-Za-z_][\w.,()[\]#:-]{0,299}$/.test(name)||['__proto__','constructor','prototype'].includes(name)||typeof unit!=='string')continue;
   const text=unit.trim();
   if(text&&text.length<=16&&!/[\r\n<>]/.test(text))out[name]=text;
  }
  return out;
 }
 
-function sparkline(samples){
- const width=168,height=46,pad=3;
- if(samples.length<2)return '';
- const xs=samples.map(point=>point.x),ys=samples.map(point=>point.y);
- const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
- const sx=x=>pad+(x-x0)/((x1-x0)||1)*(width-pad*2);
- const sy=y=>height-pad-(y-y0)/((y1-y0)||1)*(height-pad*2);
- const line=samples.map(point=>`${sx(point.x).toFixed(1)},${sy(point.y).toFixed(1)}`).join(' ');
- const end=samples[samples.length-1];
- return `<svg class="pm-spark" viewBox="0 0 ${width} ${height}" role="img" aria-label="迷你曲线"><polyline points="${line}"></polyline><circle class="pm-spark-end" cx="${sx(end.x).toFixed(1)}" cy="${sy(end.y).toFixed(1)}" r="2.4"></circle><line class="pm-spark-cursor" x1="${sx(end.x).toFixed(1)}" x2="${sx(end.x).toFixed(1)}" y1="${pad}" y2="${height-pad}"></line></svg>`;
+function sparkline(signal,summary,index=summary.rows.length-1){
+ const {spark,min,max}=signal;
+ const {start,end}=summary;
+ const sx=x=>3+(x-start)/(end-start)*162;
+ const sy=y=>max===min?23:43-(y-min)/(max-min)*40;
+ const paths=[];
+ for(const point of spark){
+  if(paths.at(-1)?.segment!==point.segment)paths.push({segment:point.segment,points:[]});
+  paths.at(-1).points.push([sx(point.x).toFixed(1),sy(point.y).toFixed(1)]);
+ }
+ const current=summary.rows[index][signal.column],cursor=sx(summary.xAt(index)).toFixed(1);
+ const trace=paths.map(({points})=>points.length===1
+  ?`<circle cx="${points[0][0]}" cy="${points[0][1]}" r="2" class="pm-spark-end"/>`
+  :`<polyline points="${points.join(' ')}"/>`).join('');
+ return `<svg class="pm-spark" viewBox="0 0 168 46" role="img" aria-label="迷你曲线">
+  <path class="pm-spark-grid" d="M3 3H165M3 23H165M3 43H165"/>
+  ${trace}<line class="pm-spark-cursor" x1="${cursor}" x2="${cursor}" y1="1" y2="45"/>
+  <circle class="pm-spark-end pm-spark-marker" cx="${cursor}" cy="${finite(current)?sy(current):23}" r="3" ${finite(current)?'':'visibility="hidden"'}/>
+ </svg>`;
 }
 
 function endpoint(ref){
@@ -294,16 +349,16 @@ function flowDiagram(edges,bindings,columns=[]){
 
 export function stageInput(ui={}){
  if(ui.recordedView?.table?.rows?.length)return {recorded:true,provenance:recordedProvenance(ui.recordedView.provenance),note:ui.recordedView.note||'',units:signalUnits(ui.recordedView.units),bindings:signalBindings(ui.recordedView.bindings),drive:driveSignal(ui.recordedView.drive),table:ui.recordedView.table,checks:ui.recordedView.checks||[],receipt:ui.recordedView.receipt||null,source:ui.draft||ui.model?.content||'',graph:ui.semanticGraph||null};
- if(ui.result?.integrity?.verified===true&&ui.result.table?.rows?.length)return {recorded:false,table:ui.result.table,checks:ui.result.verification?.checks||[],receipt:ui.result.receipt||null,bindings:signalBindings(ui.result.bindings),drive:driveSignal(ui.result.drive),source:ui.draft||ui.model?.content||'',graph:ui.semanticGraph||null};
+ if(ui.result?.integrity?.verified===true&&ui.result.table?.rows?.length)return {recorded:false,language:ui.result.model?.language,units:signalUnits(ui.result.units??(ui.result.model?.path===ui.path?(ui.simulationRecipe??ui.recordedManifest)?.units:null)),table:ui.result.table,checks:ui.result.verification?.checks||[],receipt:ui.result.receipt||null,bindings:signalBindings(ui.result.bindings),drive:driveSignal(ui.result.drive),source:ui.draft||ui.model?.content||'',graph:ui.semanticGraph||null};
  return null;
 }
 
 /** One signal curve for the collapsed simulation card. Empty when the table is not readable. */
 export function renderTrajectoryThumbnail(table){
  if(!table?.rows?.length)return '';
- const summary=signalSummaries(table),signal=summary.signals.find(item=>item.spark?.length>=2);
+ const summary=trajectoryData(table),signal=summary.signals.find(item=>!item.name.startsWith('_'))||summary.signals[0];
  if(!signal)return '';
- return `<div class="pm-trajectory-thumb" data-pm-trajectory-thumb>${sparkline(signal.spark)}<span>${esc(signal.name)}</span></div>`;
+ return `<div class="pm-trajectory-thumb" data-pm-trajectory-thumb>${sparkline(signal,summary)}<span>${esc(signal.name)}</span></div>`;
 }
 
 export function renderSimulationStage(input, options={}){
@@ -318,21 +373,45 @@ export function renderSimulationStage(input, options={}){
  const recordedLabel=input.recorded?recordedBanner(input.provenance):'';
  const banner=recordedLabel?`<p class="pm-recorded" data-recorded-provenance="${esc(input.provenance)}">${esc(recordedLabel)}</p>`:'';
  const units=signalUnits(input.units);
- const unmatched=unmatchedColumns(columns,elements,input.bindings);
- const unmatchedNote=columns.length&&unmatched.length?`<p class="pm-unmatched" data-unmatched-columns="${esc(unmatched.join(','))}">${bindings.length?'':'没有信号列与模型元素同名；'}${unmatched.length} 个信号列未绑定到模型元素：${esc(unmatched.join('、'))}。可在 .recorded.json 的 bindings 中补充，如 {"${esc(unmatched[0])}":"元素名"}。</p>`:'';
+ const unmatched=unmatchedColumns(columns.filter(name=>!name.startsWith('_')),elements,input.bindings);
+ const unmatchedNote=(!input.language||input.language==='sysml')&&columns.length&&unmatched.length?`<p class="pm-unmatched" data-unmatched-columns="${esc(unmatched.join(','))}">${bindings.length?'':'没有信号列与模型元素同名；'}${unmatched.length} 个信号列未绑定到模型元素：${esc(unmatched.join('、'))}。可在 .recorded.json 的 bindings 中补充，如 {"${esc(unmatched[0])}":"元素名"}。</p>`:'';
  const card=signal=>{
-  const status=signal.checks.length?signal.checks.map(check=>check.passed===true?'通过':check.passed===false?'未通过':'未判定').join('、'):'';
+  const failed=signal.checks.filter(check=>check.passed===false).length;
+  const passed=signal.checks.filter(check=>check.passed===true).length;
+  const status=failed?`${failed} 项未通过`:passed<signal.checks.length?'有待判定项':passed?`${passed} 项通过`:'';
   const unit=units[signal.name]||'';
-  const figure=(value,live)=>`<dd>${live?`<span data-signal-now="${esc(signal.name)}">${esc(formatSample(value))}</span>`:esc(formatSample(value))}${unit?`<span class="pm-signal-unit">${esc(unit)}</span>`:''}</dd>`;
-  return `<article class="pm-signal-card" data-signal="${esc(signal.name)}"><header><strong>${esc(signal.name)}</strong>${unit?`<span class="pm-signal-unit">${esc(unit)}</span>`:''}</header>${sparkline(signal.spark)}<dl><div><dt>当前</dt>${figure(signal.last,true)}</div><div><dt>终值</dt>${figure(signal.last)}</div><div><dt>最小</dt>${figure(signal.min)}</div><div><dt>最大</dt>${figure(signal.max)}</div><div><dt>变化</dt>${figure(signal.delta)}</div></dl>${signal.verdict?`<p class="pm-verdict">${esc(signal.verdict)}</p>`:''}</article>`;
+  return `<article class="pm-signal-card" data-signal="${esc(signal.name)}">
+   <header><strong>${esc(signal.name)}</strong>${status?`<span class="pm-signal-status" data-status="${status}">${status}</span>`:''}</header>
+   <div class="pm-current"><span>当前</span><b data-signal-now="${esc(signal.name)}">${formatSample(summary.rows[index][signal.column])}</b><span class="pm-signal-unit">${esc(unit==='1'?'无量纲':unit)}</span></div>
+   ${sparkline(signal,summary,index)}
+   <dl>${[['最小',signal.min],['最大',signal.max],['终值',signal.last],['变化',signal.delta]].map(([label,value])=>`<div><dt>${label}</dt><dd>${formatSample(value)}</dd></div>`).join('')}</dl>
+   ${signal.missing?`<p class="pm-verdict">缺失 ${signal.missing} 个采样</p>`:''}
+   ${signal.verdict?`<p class="pm-verdict">${esc(signal.verdict)}</p>`:''}</article>`;
  };
- const named=summary.signals.filter(signal=>!signal.name.startsWith('_'));
+ const named=summary.signals.filter(signal=>signal.checks.length||!/^(_|der\()/.test(signal.name));
  const featured=[...named.filter(signal=>signal.checks.length),...named.filter(signal=>!signal.checks.length)];
  const shown=(featured.length?featured:summary.signals).slice(0,4);
  const hidden=summary.signals.filter(signal=>!shown.includes(signal));
  const last=Math.max(0,summary.rows.length-1);
+ const index=Math.min(last,Math.max(0,input.sampleIndex??last));
+ const disabled=last?'':'disabled';
+ const transport=`<div class="pm-transport">
+  <div class="pm-controls">
+   <button type="button" data-pm-action="previous" aria-label="上一帧" title="上一帧" ${index?'':'disabled'}>‹</button>
+   <button type="button" data-pm-action="play" ${disabled}>${input.playing?'暂停':'播放'}</button>
+   <button type="button" data-pm-action="next" aria-label="下一帧" title="下一帧" ${index===last?'disabled':''}>›</button>
+  </div>
+  <div class="pm-time"><span class="pm-time-name">${summary.timed?'时间':'序号'}</span>
+   <input data-pm-sample type="range" min="0" max="${last}" value="${index}" aria-label="轨迹采样" ${disabled}>
+   <output data-pm-sample-label>${formatSample(summary.xAt(index))}</output><span class="pm-time-unit" data-pm-sample-unit>${summary.timed?'s':''}</span>
+  </div>
+  <select aria-label="播放速度" data-pm-speed>${[0.25,0.5,1,2,4,8,'fit'].map(rate=>`<option value="${rate}" ${rate===speedChoice(summary,input.speed)?'selected':''}>${rate==='fit'?'全程 10 s':rate+'×'}</option>`).join('')}</select>
+ </div>`;
+ const trajectory=input.receipt?.runnerReceipt?.trajectory??input.receipt?.trajectory;
+ const total=trajectory?.sourceRows??input.table.rowCount;
+ const count=total>summary.rows.length?`抽样预览 ${summary.rows.length} / ${total} 行 · 统计仅含预览值`:`${summary.rows.length} 行采样`;
  const visuals=options.scope==='timeline'?'':`<div class="pm-stage-split"><div><h3>结构</h3><div data-pm-structure></div></div><div><h3>流向</h3>${flowDiagram(edges,bindings,columns)}</div></div><div class="pm-physical-block"><h3>实物</h3><div class="pm-physical-stage"><div data-pm-physical></div><p class="pm-scene-readout" data-pm-scene-readout></p></div><div data-pm-geometry></div></div>`;
- return `<section class="pm-stage" data-pm-stage${input.recorded?` data-recorded-provenance="${esc(input.provenance)}"`:''}>${banner}${unmatchedNote}<div class="pm-stage-heading"><h3>${input.recorded?'记录轨迹':'结果总览'}</h3><span>${summary.rows.length} 行采样 · ${summary.signals.length} 个数值信号</span></div>${shown.length?`<div class="pm-signal-grid">${shown.map(card).join('')}</div>`:'<p class="muted">这条轨迹没有两个以上的数值采样，不绘制曲线。</p>'}${hidden.length?`<details class="pm-signal-more"><summary>展开全部 · ${summary.signals.length} 个信号</summary><div class="pm-signal-grid">${hidden.map(card).join('')}</div></details>`:''}<div class="pm-transport"><button type="button" class="button compact" data-pm-action="play">${input.playing?'暂停':'播放'}</button><div class="pm-time"><span class="pm-time-name">时间</span><input data-pm-sample type="range" min="0" max="${last}" value="${Math.min(last,Math.max(0,input.sampleIndex??last))}" aria-label="轨迹时间"><output data-pm-sample-label></output><span class="pm-time-unit" data-pm-sample-unit>s</span></div></div>${visuals}</section>`;
+ return `<section class="pm-stage" data-pm-stage${input.recorded?` data-recorded-provenance="${esc(input.provenance)}"`:''}>${banner}${unmatchedNote}<div class="pm-stage-heading"><h3>${input.recorded?'记录轨迹':'结果总览'}</h3><span>${esc(count)} · ${summary.signals.length} 个数值信号 · ${summary.timed?formatSample(summary.start)+" – "+formatSample(summary.end)+" s":"按序号回放"}</span></div>${transport}${shown.length?`<div class="pm-signal-grid">${shown.map(card).join('')}</div>`:'<p class="muted">这条轨迹没有两个以上的数值采样，不绘制曲线。</p>'}${hidden.length?`<details class="pm-signal-more"><summary>展开全部 · ${summary.signals.length} 个信号</summary><div class="pm-signal-grid">${hidden.map(card).join('')}</div></details>`:''}${visuals}</section>`;
 }
 
 function columnValue(summary,name,index){
@@ -343,32 +422,47 @@ function columnValue(summary,name,index){
 
 export function applySimulationFrame(root,input,{preview}={}){
  if(!root||!input?.table)return;
- const summary=signalSummaries(input.table,{checks:input.checks,receipt:input.receipt});
- const index=Math.min(summary.rows.length-1,Math.max(0,input.sampleIndex??summary.rows.length-1));
- const row=summary.rows[index]||[];
- const time=summary.timeIndex>=0?row[summary.timeIndex]:index;
+ const summary=trajectoryData(input.table);
+ const last=summary.rows.length-1;
+ if(last<0)return;
+ const index=Math.min(last,Math.max(0,input.sampleIndex??last));
+ const row=summary.rows[index],time=summary.xAt(index);
  const label=root.querySelector('[data-pm-sample-label]');
  const unit=root.querySelector('[data-pm-sample-unit]');
- if(label)label.textContent=summary.timeIndex>=0?formatClock(time):String(index).padStart(6);
- if(unit)unit.textContent=summary.timeIndex>=0?'s':'';
- const structure=structureFromSource(input.source);
- const bindings=driveFlags(matchSignals(summary.signals.map(signal=>signal.name),structure.elements.concat(elementsFromGraph(input.graph)),input.bindings),input.drive);
+ const slider=root.querySelector('[data-pm-sample]');
+ const previous=root.querySelector('[data-pm-action="previous"]'),next=root.querySelector('[data-pm-action="next"]');
+ if(previous)previous.disabled=index===0;
+ if(next)next.disabled=index===last;
+ if(slider){
+  slider.value=String(index);
+  slider.setAttribute('aria-valuetext',summary.timed?formatSample(time)+' s':'序号 '+index);
+ }
+ if(label)label.textContent=summary.timed?formatSample(time):String(index);
+ if(unit)unit.textContent=summary.timed?'s':'';
+ const px=(3+(time-summary.start)/((summary.end-summary.start)||1)*162).toFixed(1);
  for(const signal of summary.signals){
-  const now=root.querySelector(`[data-signal-now="${CSS.escape(signal.name)}"]`);
-  if(now)now.textContent=formatSample(columnValue(summary,signal.name,index));
-  const spark=root.querySelector(`[data-signal="${CSS.escape(signal.name)}"] .pm-spark`);
-  const cursor=spark?.querySelector('.pm-spark-cursor');
-  if(cursor&&signal.spark.length){
-   const xs=signal.spark.map(point=>point.x),x0=Math.min(...xs),x1=Math.max(...xs),sample=[...signal.samples].reverse().find(item=>item.index<=index)||signal.samples[0];
-   const px=3+(sample.x-x0)/((x1-x0)||1)*162;
-   cursor.setAttribute('x1',px.toFixed(1));cursor.setAttribute('x2',px.toFixed(1));
+  const value=row[signal.column];
+  const card=root.querySelector(`[data-signal="${CSS.escape(signal.name)}"]`);
+  if(!card)continue;
+  card.querySelector('[data-signal-now]').textContent=formatSample(value);
+  const cursor=card.querySelector('.pm-spark-cursor');
+  cursor.setAttribute('x1',px);cursor.setAttribute('x2',px);
+  const point=card.querySelector('.pm-spark-marker');
+  point.setAttribute('visibility',finite(value)?'visible':'hidden');
+  if(finite(value)){
+   point.setAttribute('cx',px);
+   point.setAttribute('cy',signal.max===signal.min?23:43-(value-signal.min)/(signal.max-signal.min)*40);
   }
  }
+ if(!preview&&!root.querySelector('[data-pm-structure], [data-pm-scene-readout]'))return;
+ const structure=structureFromSource(input.source);
+ const bindings=driveFlags(matchSignals(summary.signals.map(signal=>signal.name),structure.elements.concat(elementsFromGraph(input.graph)),input.bindings),input.drive);
  const levels=new Map();
  for(const binding of bindings){
   const signal=summary.signals.find(item=>item.name===binding.column);
   if(!signal)continue;
   const value=columnValue(summary,binding.column,index);
+  if(!finite(value))continue;
   const span=signal.max-signal.min;
   levels.set(binding.name,span?Math.min(1,Math.max(0,(value-signal.min)/span)):0.5);
   if(binding.id)levels.set(binding.id,levels.get(binding.name));

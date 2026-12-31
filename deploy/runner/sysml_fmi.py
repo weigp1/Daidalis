@@ -254,6 +254,11 @@ def resolve_experiment(supplied, model_defaults, fmu_defaults):
                 break
     experiment.setdefault('startTime', 0.0)
     experiment.setdefault('stopTime', 1.0)
+    for field, value in experiment.items():
+        if not math.isfinite(value):
+            raise ValueError(field + ' must be finite')
+        if field in ('stepSize', 'tolerance') and value <= 0:
+            raise ValueError(field + ' must be positive')
     if experiment['stopTime'] <= experiment['startTime']:
         raise ValueError('stopTime must be greater than startTime')
     return experiment
@@ -297,19 +302,51 @@ def fmu_platform(path):
     return platforms[0] if platforms else 'unknown'
 
 
+def trajectory_timing(result, experiment):
+    """Measure the FMPy communication points, including repeated event times."""
+    first = previous = float(result[0]['time'])
+    if not math.isfinite(first):
+        raise ValueError('Nonfinite initial time in FMI trajectory')
+    low, high, repeated = math.inf, 0.0, 0
+    for row in result[1:]:
+        current = float(row['time'])
+        if not math.isfinite(current) or current < previous:
+            raise ValueError('Invalid or decreasing time in FMI trajectory')
+        delta = current - previous
+        if delta == 0:
+            repeated += 1
+        else:
+            low = min(low, delta)
+            high = max(high, delta)
+        previous = current
+    # Fixed-step FMUs may stop before a non-aligned requested end time.
+    # Compare against the span, not the magnitude of an absolute clock.
+    duration = experiment['stopTime'] - experiment['startTime']
+    tolerance = max(duration * 1e-9, math.ulp(first) * 8, math.ulp(previous) * 8)
+    return {
+        'startTime': first, 'stopTime': previous,
+        'minInterval': low if high else None, 'maxInterval': high or None,
+        'repeatedTimes': repeated,
+        'complete': previous > first and abs(first - experiment['startTime']) <= tolerance
+                    and abs(previous - experiment['stopTime']) <= tolerance,
+    }
+
+
 def write_trajectory(result, columns, target):
     """Write the FMPy structured array as CSV, ``time`` first."""
     with open(target, 'w', newline='', encoding='utf-8') as handle:
         writer = csv.writer(handle)
         writer.writerow(['time'] + columns)
-        for index, row in enumerate(result):
-            if index >= MAX_TRAJECTORY_ROWS:
-                break
+        # Keep the actual endpoint used by compare_outputs even on capped exports.
+        count = min(len(result), MAX_TRAJECTORY_ROWS)
+        for index in range(count):
+            source = index if count == len(result) else index * (len(result) - 1) // (count - 1)
+            row = result[source]
             writer.writerow(
                 [repr(float(row['time']))]
                 + [repr(float(row[name])) for name in columns]
             )
-    return min(len(result), MAX_TRAJECTORY_ROWS)
+    return count
 
 
 def _scalar(value):
@@ -370,7 +407,7 @@ def _version_of(module):
     return str(getattr(module, '__version__', '') or '')
 
 
-def run(request, work=None):
+def run(request, work=None, *, inline_files=True):
     """Execute one SysML FMI job and return the worker's reply object.
 
     Standard output is redirected to standard error for the whole body: FMPy
@@ -379,10 +416,10 @@ def run(request, work=None):
     reply on stdout.
     """
     with contextlib.redirect_stdout(sys.stderr):
-        return _run(request, work)
+        return _run(request, work, inline_files)
 
 
-def _run(request, work):
+def _run(request, work, inline_files):
     root = Path(work or WORK)
     operation = request.get('operation') or 'simulate'
     if operation != 'simulate':
@@ -449,11 +486,10 @@ def _run(request, work):
             # The OpenSysML calculation must see the same inputs as FMPy; the
             # model source in the evidence snapshot retains its original defaults.
             executable_model = apply_experiment(uri_rewritten, request.get('simulation') or {})
-            # Reload the same text with the shared connection after binding the
-            # explicit experiment values to the FMI calc's default inputs.
-            model = connection.load_from_content(executable_model, strict=True)
-            if model.errors:
-                raise ValueError('OpenSysML rejected the FMI experiment bindings: ' + str(model.diagnostics))
+            if executable_model != uri_rewritten:
+                model = connection.load_from_content(executable_model, strict=True)
+                if model.errors:
+                    raise ValueError('OpenSysML rejected the FMI experiment bindings: ' + str(model.diagnostics))
             try:
                 analysis = model.run_analysis(model_name)
                 result_kind = 'analysis'
@@ -469,6 +505,7 @@ def _run(request, work):
                 raise ValueError('The FMU exposes no plottable Real state or output variables')
             simulate_kwargs = {
                 'validate': False,
+                'model_description': description,
                 'start_time': experiment['startTime'],
                 'stop_time': experiment['stopTime'],
                 'output': columns,
@@ -482,12 +519,20 @@ def _run(request, work):
             if len(trajectory) == 0:
                 raise ValueError('FMPy produced no trajectory samples')
 
+            timing = trajectory_timing(trajectory, experiment)
             trajectory_csv = root / 'trajectory.csv'
             rows = write_trajectory(trajectory, columns, trajectory_csv)
 
             outputs = analysis.outputs if analysis is not None else {model_name.rsplit('::', 1)[-1]: calc.value}
             verdicts = list(analysis.verdicts) if analysis is not None else []
             checks = verdict_checks(verdicts)
+            if not timing['complete']:
+                checks.append({
+                    'id': 'trajectory-window', 'passed': False, 'kind': 'execution-consistency',
+                    'detail': 'FMPy did not cover the requested start and stop times',
+                })
+                diagnostics.append('Incomplete FMI trajectory: %s to %s s' % (
+                    timing['startTime'], timing['stopTime']))
             comparisons = compare_outputs(outputs, trajectory[-1], columns, return_variable(uri_rewritten))
             agreed = all(item['matches'] for item in comparisons) if comparisons else None
             if agreed is False:
@@ -533,15 +578,18 @@ def _run(request, work):
                 },
                 'experiment': experiment,
                 'parameters': parameter_values(uri_rewritten, description),
-                'trajectory': {'path': 'trajectory.csv', 'columns': columns, 'rows': rows},
+                'trajectory': {
+                    'path': 'trajectory.csv', 'columns': columns, 'rows': rows,
+                    'sourceRows': len(trajectory), 'timing': timing,
+                    'sampling': 'uniform-index' if rows < len(trajectory) else 'all',
+                },
                 'tools': {
                     'opensysml': {'id': 'sysml-grpc', 'version': OPENSYSML_VERSION,
                                   'client': _version_of(opensysml)},
                     'fmpy': {'id': 'fmpy', 'version': _version_of(fmpy)},
                 },
                 'trajectoryMatchesVerdict': agreed,
-                'isolation': getattr(sys.modules.get('worker'), 'ISOLATION',
-                                     'shared application container; same user and filesystem access'),
+                'isolation': os.environ.get('DAIDALIS_FMI_ISOLATION', 'standalone FMI process'),
             }
             (root / 'execution-receipt.json').write_text(
                 json.dumps(receipt, indent=2, ensure_ascii=False), encoding='utf-8'
@@ -561,7 +609,7 @@ def _run(request, work):
 
             wanted = ['trajectory.csv', 'verdicts.json', 'execution-receipt.json']
             exported = []
-            for name in wanted:
+            for name in wanted if inline_files else ():
                 target = root / name
                 if not target.is_file():
                     continue
@@ -622,6 +670,7 @@ def execute_child(request, process_runner, timeout=600):
     payload=dict(request)
     workdir=payload.pop('_workdir',None)
     env=dict(os.environ)
+    env['DAIDALIS_FMI_ISOLATION'] = getattr(sys.modules.get('worker'), 'ISOLATION', 'standalone FMI process')
     if workdir:
         env['SYML_FMI_WORK']=workdir
     if python.is_file():
@@ -675,15 +724,10 @@ def main(child=False):
     """One JSON request and reply for standalone checks or task-worker child mode."""
     try:
         request = json.load(sys.stdin)
-        reply = run(request, work=Path(os.environ.get('SYML_FMI_WORK') or WORK))
-        if child and reply.get('exitCode') == 0:
-            for item in reply.get('files', []):
-                name = item.get('path')
-                if name in ('trajectory.csv', 'verdicts.json', 'execution-receipt.json'):
-                    target = Path(os.environ.get('SYML_FMI_WORK') or WORK) / name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(base64.b64decode(item['contentBase64'], validate=True))
-            reply = {key: reply[key] for key in ('exitCode','success','tool','diagnostics','receipt','verification','outputKind')}
+        # The parent collects the files from this same work directory. Avoid
+        # encoding every CSV as base64 only to decode and rewrite it here.
+        reply = run(request, work=Path(os.environ.get('SYML_FMI_WORK') or WORK),
+                    inline_files=not child)
     except Exception as error:  # noqa: BLE001 - protocol replies, not tracebacks
         reply = _failure(locals().get('request'), error)
     print(json.dumps(reply))

@@ -1,0 +1,166 @@
+// Run inside the broker-mode application container with a dedicated managed project.
+// The test copies only source inputs and the verification recipe, never a result CSV.
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {tableFromCsv} from '../public/simulation-stage.mjs';
+import {chromium} from 'playwright';
+
+const base=process.env.DAIDALIS_ACCEPTANCE_URL||'http://127.0.0.1:'+(process.env.PORT||4317);
+const out=await fs.mkdtemp('/tmp/sedan-cua-');
+console.log('Evidence',out);
+const browser=await chromium.launch({headless:true,executablePath:process.env.DAIDALIS_CHROME_PATH||'/usr/bin/chromium'});
+const page=await browser.newPage({viewport:{width:1480,height:990}});
+page.setDefaultTimeout(15000);
+const errors=[];
+page.on('pageerror',e=>errors.push(e.message));
+const screenshot=name=>page.screenshot({path:path.join(out,name+'.png')});
+const loc=s=>page.locator(s);
+const click=async s=>loc(s).first().click();
+const action=name=>click('[data-action="'+name+'"]');
+const control=name=>click('[data-pm-action="'+name+'"]');
+try{
+ await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/bootstrap'),page.goto(base)]);
+ await page.waitForFunction(()=>!document.querySelector('.api-offline')&&document.querySelector('.project-title'));
+ await action('new-project');
+ await loc('#project-form [name="name"]').fill('闭环巡航 · 双求解器验证');
+ const [created]=await Promise.all([page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/projects'),
+ click('[form="project-form"][type="submit"]')]);
+ const project=await created.json();
+ assert.match(project.folderPath,/^\/projects\/project-[\w-]+$/);
+ await loc('#project-form').waitFor({state:'detached'});
+ const dir=path.join(project.folderPath,'electric-sedan');
+ await fs.mkdir(dir);
+ for(const ext of ['sysml','fmu','mo','recorded.json']){
+  const name='Sedan.'+ext;
+  await fs.copyFile(new URL('../examples/electric-sedan/'+name,import.meta.url),path.join(dir,name));
+ }
+ console.log('Created',project.id);
+ await action('toggle-models');
+ await loc('.professional-workbench').waitFor();
+ await page.waitForFunction(()=>document.querySelector('[data-pm-field="source"]')?.value.includes('LaunchAnalysis'),null,{timeout:60000});
+ await control('focus');
+ await click('[data-pm-action="tab"][data-tab="simulation"]');
+ await click('.pm-sim-options > summary');
+ await page.waitForFunction(()=>document.querySelector('[name="fmuPath"]')?.value==='electric-sedan/Sedan.fmu');
+ assert.equal(await loc('[name="modelName"]').inputValue(),'ElectricSedan::LaunchAnalysis');
+ await loc('[name="fmi:stopTime"]').fill('60');
+ await loc('[name="fmi:stepSize"]').fill('0.01');
+ await click('.pm-criteria > summary');
+ assert.equal(await loc('.pm-criteria li').count(),8);
+ await screenshot('01-settings');
+ const submitted=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname.endsWith('/professional/jobs'),{timeout:90000});
+ await click('button[value="simulate"]');
+ const response=await submitted;
+ assert.equal(response.status(),202,await response.text());
+ const {jobId}=await response.json();
+ console.log('Submitted',jobId);
+ await page.waitForFunction(id=>document.querySelector('[data-pm-result-job="'+id+'"]'),jobId,{timeout:180000});
+ const result=await (await page.request.get(base+'/api/projects/'+project.id+'/professional/jobs/'+jobId+'/result')).json();
+ await fs.writeFile(path.join(out,'result.json'),JSON.stringify(result,null,2));
+ assert.equal(result.executionSucceeded,true,result.diagnostics);
+ assert.equal(result.integrity.verified,true);
+ assert.equal(result.receipt.runnerReceipt.trajectoryMatchesVerdict,true);
+ const receipt=result.receipt.runnerReceipt;
+ assert.match(receipt.isolation,/dedicated rootless Docker task container/);
+ assert.equal(receipt.trajectory.timing.complete,true);
+ assert.ok(Math.abs(receipt.trajectory.timing.minInterval-.08)<1e-9);
+ assert.equal(result.table.rows.at(-1)[0],60);
+ assert.match(await loc('.pm-timing').innerText(),/0.08 s/);
+ assert.match(await loc('[data-signal="motor"] .pm-current').innerText(),/m\/s/);
+ const checks=result.verification.checks;
+ assert.equal(checks.length,8);
+ assert.ok(checks.every(c=>c.passed===true),JSON.stringify(checks));
+ await loc('.pm-verification').scrollIntoViewIfNeeded();
+ await screenshot('02-checks');
+ const [download]=await Promise.all([page.waitForEvent('download'),click('[data-pm-action="file"][data-path$="/trajectory.csv"]')]);
+ const target=path.join(out,'trajectory.csv');
+ await download.saveAs(target);
+ const csv=await fs.readFile(target);
+ const hash=createHash('sha256').update(csv).digest('hex');
+ assert.equal(hash,result.artifacts.find(f=>f.name==='trajectory.csv').sha256);
+ const reference=tableFromCsv(await fs.readFile(new URL('../examples/electric-sedan/trajectory.csv',import.meta.url),'utf8'));
+ const generated=tableFromCsv(csv.toString());
+ // JSON serializes IEEE negative zero as 0, whereas the CSV preserves its sign.
+ assert.deepEqual(generated.rows.map(row=>row.map(x=>x===0?0:x)),result.table.rows);
+ assert.deepEqual(generated,reference);
+ await click('.pm-verification summary');
+ await loc('.pm-transport').scrollIntoViewIfNeeded();
+ await loc('[data-pm-speed]').selectOption('8');
+ await control('play');
+ const clock=loc('[data-pm-sample-label]');
+ await page.waitForFunction(()=>{const t=+document.querySelector('[data-pm-sample-label]').textContent;return t>=1&&t<60;});
+ await control('play');
+ const slider=loc('[data-pm-sample]');
+ const index=Number(await slider.inputValue());
+ assert.ok(index>0&&index<result.table.rows.length-1);
+ await control('previous');
+ assert.equal(+await slider.inputValue(),index-1);
+ await control('next');
+ assert.equal(+await slider.inputValue(),index);
+ await slider.press('Home');
+ assert.equal(+await clock.innerText(),0);
+ await slider.press('End');
+ assert.equal(+await clock.innerText(),60);
+ await control('play');
+ await page.waitForFunction(()=>document.querySelector('[data-pm-action="play"]').textContent==='播放');
+ assert.equal(+await clock.innerText(),60);
+ await loc('.pm-stage').scrollIntoViewIfNeeded();
+ await screenshot('03-playback');
+ await control('recorded');
+ await loc('[data-recorded-provenance="fmu-run"]').waitFor();
+ const manifest=JSON.parse(await fs.readFile(path.join(dir,'Sedan.recorded.json'),'utf8'));
+ await fs.writeFile(path.join(out,'Sedan.recorded.json'),JSON.stringify(manifest,null,2));
+ assert.equal(manifest.receipt.jobId,jobId);
+ assert.equal(manifest.criteria.length,8);
+ assert.ok(manifest.csv.includes(jobId));
+ assert.equal(+await clock.innerText(),60);
+ await page.setViewportSize({width:768,height:950});
+ await loc('.pm-transport').scrollIntoViewIfNeeded();
+ await screenshot('04-recording');
+ assert.equal(await loc('.pm-stage').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+ await page.setViewportSize({width:1480,height:990});
+ await click('.pm-other > summary');
+ await click('[data-pm-action="model"][data-path="electric-sedan/Sedan.mo"]');
+ await loc('[name="numberOfIntervals"]').waitFor({state:'attached'});
+ await click('.pm-sim-options > summary');
+ assert.equal(await loc('[name="stopTime"]').inputValue(),'60');
+ assert.equal(await loc('[name="numberOfIntervals"]').inputValue(),'6000');
+ await click('.pm-criteria > summary');
+ await loc('[name="useCriteria"]').check();
+ const [moResponse]=await Promise.all([
+  page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname.endsWith('/professional/jobs'),{timeout:90000}),
+  click('button[value="simulate"]')
+ ]);
+ assert.equal(moResponse.status(),202,await moResponse.text());
+ const moId=(await moResponse.json()).jobId;
+ console.log('Modelica',moId);
+ await page.waitForFunction(id=>document.querySelector('[data-pm-result-job="'+id+'"]'),moId,{timeout:180000});
+ const modelica=await (await page.request.get(base+'/api/projects/'+project.id+'/professional/jobs/'+moId+'/result')).json();
+ await fs.writeFile(path.join(out,'modelica.json'),JSON.stringify(modelica,null,2));
+ assert.equal(modelica.executionSucceeded,true,modelica.diagnostics);
+ assert.equal(modelica.integrity.verified,true);
+ assert.equal(modelica.verification.checks.length,8);
+ assert.ok(modelica.verification.checks.every(c=>c.passed===true),JSON.stringify(modelica.verification));
+ await click('.pm-verification summary');
+ const final=(table,name)=>table.rows.at(-1)[table.columns.indexOf(name)];
+ assert.equal(final(modelica.table,'time'),60);
+ const speed=final(modelica.table,'motor');
+ assert.ok(Math.abs(speed-20)<0.01);
+ for(const {table} of [result,modelica]){
+  const motor=table.columns.indexOf('motor');
+  assert.ok(table.rows.some(row=>row[0]<35&&row[motor]>25));
+  assert.ok(table.rows.filter(row=>row[0]>=55).every(row=>Math.abs(row[motor]-20)<0.01));
+ }
+ await loc('.pm-stage').scrollIntoViewIfNeeded();
+ await screenshot('05-modelica');
+ assert.deepEqual(errors,[]);
+ const report={modelica:{jobId:moId,rows:modelica.table.rowCount,speed,checks:modelica.verification.checks},csvSha256:hash,projectId:project.id,jobId,rows:result.table.rowCount,checks,errors};
+ await fs.writeFile(path.join(out,'acceptance.json'),JSON.stringify(report,null,2));
+ console.log('PASS',jobId,result.table.rowCount,checks.length);
+}catch(e){
+ await screenshot('failure');
+ console.error(errors,(await loc('body').innerText()).slice(-1100));
+ throw e;
+}finally{await browser.close();}

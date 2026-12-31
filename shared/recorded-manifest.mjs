@@ -70,6 +70,7 @@ export function buildRecordedManifest({columns=[],source='',csv,jobId,note='',ch
   ...(keep.units&&typeof keep.units==='object'&&!Array.isArray(keep.units)?{units:keep.units}:{}),
   bindings,
   drive,
+  ...(Array.isArray(keep.criteria)?{criteria:keep.criteria}:{}),
   checks:checks.filter(check=>check&&typeof check.variable==='string').slice(0,100).map(check=>({variable:check.variable,passed:check.passed===true?true:check.passed===false?false:null})),
   ...(receipt&&typeof receipt==='object'?{receipt}:{})
  };

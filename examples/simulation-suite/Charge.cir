@@ -1,0 +1,6 @@
+RC charging transient (1 ms time constant)
+Vstep in 0 DC 1
+R1 in out 1k
+C1 out 0 1u IC=0
+.tran 10u 5m 0 10u uic
+.end

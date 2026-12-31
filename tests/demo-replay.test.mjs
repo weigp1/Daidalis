@@ -53,10 +53,10 @@ test('the recorded sedan demo timeline is honest about what it references',async
   const last=String(resolveExample(geometrySteps.at(-1).path)).split('/').at(-1);
   assert.equal(last,'final.stl','the last step is the delivered Sedan.scad mesh');
   // the retained artifacts the narrative claims are real
-  const manifest=JSON.parse(await fs.readFile(path.join(exampleDir,'Sedan.recorded.json'),'utf8'));
+  const manifest=JSON.parse(await fs.readFile(path.join(exampleDir,'.replay-baseline','Sedan.recorded.json'),'utf8'));
   assert.equal(manifest.provenance,'fmu-run');
   assert.equal(manifest.csv,'trajectory.csv');
-  const rows=String(await fs.readFile(path.join(exampleDir,'trajectory.csv'),'utf8')).trim().split('\n').length-1;
+  const rows=String(await fs.readFile(path.join(exampleDir,'.replay-baseline','trajectory.csv'),'utf8')).trim().split('\n').length-1;
   assert.equal(rows,751);
   const passed=manifest.checks.filter(check=>check.passed===true).length,failed=manifest.checks.filter(check=>check.passed===false).length;
   assert.equal(passed+failed,manifest.checks.length);
@@ -81,7 +81,8 @@ test('a fresh store seeds only the demo replay project with byte-identical retai
   // all retained artifacts start in the hidden staging folder, never in the visible workspace
   const staged=name=>path.join(folder,'.daidalis','replay-assets','electric-sedan',name);
   for(const name of ['replay.json','prompt.md','Sedan.sysml','Sedan.appearance.sysml','Sedan.scad','Sedan.fmu','trajectory.csv','Sedan.recorded.json','Sedan.mo','电动轿车交付与验证报告.md','engineering/geometry-stages/final.stl','engineering/geometry-stages/stage2.stl']){
-    const copied=staged(name),original=path.join(exampleDir,name);
+    const archived=['Sedan.fmu','Sedan.mo','Sedan.recorded.json','trajectory.csv','电动轿车交付与验证报告.md'];
+    const copied=staged(name),original=path.join(exampleDir,archived.includes(name)?'.replay-baseline':'',name);
     await fs.access(copied);
     assert.deepEqual(await fs.readFile(copied),await fs.readFile(original),`${name} is byte-identical`);
     await assert.rejects(fs.access(path.join(folder,'electric-sedan',name)),`${name} stays staged until the timeline reveals it`);

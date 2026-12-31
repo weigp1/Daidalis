@@ -1,0 +1,9 @@
+{
+  "schema": "daidalis-simulation-v1",
+  "units": {"temperature":"K", "heatFlow":"W", "der(temperature)":"K/s"},
+  "criteria": [
+    {"id":"initial-temperature","variable":"temperature","metric":"initial","operator":"==","expected":353.15,"tolerance":1e-6},
+    {"id":"cooling-target","variable":"temperature","metric":"final","operator":"<=","expected":294},
+    {"id":"passive-loss","variable":"heatFlow","metric":"min","operator":">=","expected":0}
+  ]
+}

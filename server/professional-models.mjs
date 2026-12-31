@@ -99,8 +99,12 @@ export function parseProfessionalCsv(text,{maxRows=100002,maxColumns=512}={}){
   const rows=records.map((record,index)=>{if(record.length!==columns.length)throw fail('CSV row '+(index+2)+' has a different column count');return record.map(value=>{const trimmed=value.trim();if(!trimmed)return null;const n=Number(trimmed);return Number.isFinite(n)?n:null;});});
   return {columns,rows,rowCount:rows.length};
 }
-function evaluatedChecks(checks,table,{startTime}={}){
-  return checks.map(check=>{const column=table?.columns.indexOf(check.variable)??-1,values=column<0?[]:table.rows.map(row=>row[column]);const relevant=check.metric==='initial'?values.slice(0,1):values;if(!relevant.length||relevant.some(value=>!Number.isFinite(value)))return {...check,status:'unknown',passed:null,actual:null,reason:'Missing or nonfinite samples prevent this criterion from being decided: '+check.variable};
+function evaluatedChecks(checks,table,{startTime,sampled=false}={}){
+  return checks.map(check=>{
+    if(sampled&&['min','max','mean'].includes(check.metric)){
+      return {...check,status:'unknown',passed:null,actual:null,reason:'The exported trajectory is sampled. A full-run aggregate cannot be verified.'};
+    }
+    const column=table?.columns.indexOf(check.variable)??-1,values=column<0?[]:table.rows.map(row=>row[column]);const relevant=check.metric==='initial'?values.slice(0,1):values;if(!relevant.length||relevant.some(value=>!Number.isFinite(value)))return {...check,status:'unknown',passed:null,actual:null,reason:'Missing or nonfinite samples prevent this criterion from being decided: '+check.variable};
     if(check.metric==='initial'&&Number.isFinite(startTime)){
       const timeColumn=table.columns.findIndex(name=>name.toLowerCase()==='time'),sampleTime=timeColumn<0?null:table.rows[0]?.[timeColumn],timeTolerance=Math.max(1e-9,16*Number.EPSILON*Math.abs(startTime));
       if(!Number.isFinite(sampleTime)||Math.abs(sampleTime-startTime)>timeTolerance)return {...check,status:'unknown',passed:null,actual:null,reason:'No recorded sample at the requested simulation startTime'};
@@ -111,10 +115,29 @@ function evaluatedChecks(checks,table,{startTime}={}){
     return {...check,status:passed?'passed':'failed',passed,actual,samples:relevant.length};
   });
 }
+// Reserve space for all global extrema, then distribute the rest over the run.
+export function previewIndices(table,limit=5000){
+  const {columns,rows}=table;
+  if(rows.length<=limit)return rows.map((_,index)=>index);
+  const indices=new Set([0,rows.length-1]);
+  for(let column=0;column<columns.length;column++){
+    let low=-1,high=-1;
+    for(let i=0;i<rows.length;i++){
+      const value=rows[i][column];
+      if(!Number.isFinite(value))continue;
+      if(low<0||value<rows[low][column])low=i;
+      if(high<0||value>rows[high][column])high=i;
+    }
+    if(low>=0){indices.add(low);indices.add(high);}
+  }
+  const slots=limit-indices.size+1;
+  for(let i=1;i<slots;i++)indices.add(Math.round(i*(rows.length-1)/slots));
+  return [...indices].sort((a,b)=>a-b);
+}
 function preview(table){
-  if(!table)return {table:null,series:[]};const step=Math.max(1,Math.ceil(table.rows.length/5000)),rows=table.rows.filter((_,i)=>i%step===0||i===table.rows.length-1);
+  if(!table)return {table:null,series:[]};const indices=previewIndices(table),rows=indices.map(index=>table.rows[index]);
   const timeIndex=table.columns.findIndex(name=>name.toLowerCase()==='time'),xIndex=timeIndex>=0?timeIndex:-1;
-  const series=table.columns.flatMap((name,column)=>column===timeIndex?[]:[{name,unit:null,xName:xIndex>=0?table.columns[xIndex]:'sample',xUnit:timeIndex>=0?'s':null,points:rows.flatMap((row,index)=>{const x=xIndex>=0?row[xIndex]:index*step;return Number.isFinite(x)&&Number.isFinite(row[column])?[[x,row[column]]]:[];})}]).filter(item=>item.points.length);
+  const series=table.columns.flatMap((name,column)=>column===timeIndex?[]:[{name,unit:null,xName:xIndex>=0?table.columns[xIndex]:'sample',xUnit:timeIndex>=0?'s':null,points:rows.flatMap((row,index)=>{const x=xIndex>=0?row[xIndex]:indices[index];return Number.isFinite(x)&&Number.isFinite(row[column])?[[x,row[column]]]:[];})}]).filter(item=>item.points.length);
   return {table:{columns:table.columns,rows,rowCount:table.rowCount,truncated:rows.length<table.rowCount},series};
 }
 async function atomicJson(target,value){const temporary=target+'.'+crypto.randomUUID()+'.tmp';await fs.writeFile(temporary,JSON.stringify(value,null,2),{mode:0o600,flag:'wx'});try{await fs.rename(temporary,target);}finally{await fs.rm(temporary,{force:true});}}
@@ -167,7 +190,8 @@ export async function createProfessionalModelsService({dataDir,store,runner,sysm
   function jobDirectory(job,{write=false}={}){return safePath(workspace(job.projectId),job.relative,{write});}
   async function artifact(job,file,bytes,mimeType){filename(file);const dir=jobDirectory(job),target=safePath(dir,file,{write:true});await fs.mkdir(path.dirname(target),{recursive:true,mode:0o700});await fs.writeFile(target,bytes,{mode:0o600});const entry={name:path.basename(file),path:job.relative+'/'+file,sha256:sha(bytes),bytes:Buffer.byteLength(bytes),mimeType:mimeType||'text/plain'};job.artifactHashes[file]=entry;return entry;}
   async function finish(job,result){
-    const checks=evaluatedChecks(job.checks,result.fullTable,job.model.language==='modelica'?job.simulation:undefined);
+    const sampled=result.receipt?.trajectory?.sourceRows>result.fullTable?.rowCount;
+    const checks=evaluatedChecks(job.checks,result.fullTable,{startTime:job.model.language==='modelica'?job.simulation?.startTime:undefined,sampled});
     if(result.nativeVerification?.checks?.length){if(!Array.isArray(result.nativeVerification.checks)||result.nativeVerification.checks.length>100)throw Error('Invalid native verification checks');for(const check of result.nativeVerification.checks){if(!check||typeof check.id!=='string'||!['boolean','undefined'].includes(typeof check.passed)&&check.passed!==null)throw Error('Malformed native verification check');checks.push({...check,id:'native:'+check.id,source:'native-runner',status:check.passed===true?'passed':check.passed===false?'failed':'unknown',passed:check.passed??null});}}
     delete result.fullTable;
     const verification={status:checks.length?checks.some(check=>check.passed===false)?'failed':checks.some(check=>check.passed===null)?'unknown':'passed':'not-requested',checks};
@@ -261,7 +285,12 @@ export async function createProfessionalModelsService({dataDir,store,runner,sysm
     async catalog({projectId}={}){if(projectId)workspace(projectId);const state=runner?.status?await runner.status():{state:'unavailable',ready:false};return {environment:state,tools:[...Object.entries({openmodelica:['OpenModelica','modelica'],ngspice:['ngspice','spice'],openscad:['OpenSCAD','openscad'],'nos3-stf':['NOS3 STF low-power','nos3-stf']}).map(([id,[name,language]])=>({id,name,language,operations:['read','save','check','simulate'],environment:state.tools?.[id]||(id==='openmodelica'?state:{state:'unavailable',ready:false}),isolation:state.tools?.[id]?.isolation||state.isolation?.kind||'managed-linux-vm'})),{id:'sysml-wasm',name:'SysML v2 semantic kernel',language:'sysml',operations:['read','save','check'],environment:sysmlBackend?.catalog?await sysmlBackend.catalog({projectId}):{available:false},isolation:'no-WASI WebAssembly'},{id:SYML_FMI,name:'SysML v2 · FMI 连续仿真',language:'sysml',operations:['read','save','simulate'],environment:state.tools?.[SYML_FMI]||{state:'unavailable',ready:false},isolation:state.tools?.[SYML_FMI]?.isolation||state.isolation?.kind||'shared-container'}],operations:['listModels','readModel','saveModel','prepare','submit','list','status','result','cancel','restart'],scope:'Native source files and exact-revision numerical execution; project completion is not inferred'};},
     async prepare({projectId}={},ctx={}){workspace(projectId);if(!runner?.prepare)throw Error('Isolated professional runner unavailable');return runner.prepare({signal:ctx.signal,onLog:line=>emit({projectId,runId:ctx.runId,type:'professional.environment.log',message:String(line).slice(0,4000)})});},
     async environmentStatus({projectId}={}){if(projectId)workspace(projectId);return runner?.status?runner.status():{state:'unavailable',ready:false};},
-    async listModels({projectId,path:relative='.'}={}){const ws=workspace(projectId),start=safePath(ws,relative),models=[];let scanned=0,truncated=false;async function walk(dir,depth){if(depth>12||scanned>=10000||models.length>=500){truncated=true;return;}for(const entry of await fs.readdir(dir,{withFileTypes:true})){if(++scanned>10000||models.length>=500){truncated=true;return;}if(entry.isSymbolicLink()||entry.name.startsWith('.')||['node_modules','build','data','vendor','.git'].includes(entry.name))continue;const full=path.join(dir,entry.name);if(entry.isDirectory()&&entry.name==='engineering'){const nested=path.join(full,'models');try{const stat=await fs.lstat(nested);if(stat.isDirectory()&&!stat.isSymbolicLink())await walk(nested,depth+1);}catch(error){if(error.code!=='ENOENT')throw error;}continue;}if(entry.isDirectory())await walk(full,depth+1);else if(entry.isFile()&&/(?:\.(?:mo|sysml|cir|scad)|\.stf\.json)$/i.test(entry.name)){const stat=await fs.stat(full);models.push({path:path.relative(ws,full),language:languageOf(entry.name.toLowerCase()),bytes:stat.size,modifiedAt:stat.mtime.toISOString()});}}}if(!(await fs.stat(start)).isDirectory())throw fail('Model listing path must be a directory');await walk(start,0);return {models:models.sort((a,b)=>a.path.localeCompare(b.path)),truncated};},
+    async listModels({projectId,path:relative='.'}={}){const ws=workspace(projectId),start=safePath(ws,relative),models=[];let scanned=0,truncated=false;async function walk(dir,depth){if(depth>12||scanned>=10000||models.length>=500){truncated=true;return;}const entries=await fs.readdir(dir,{withFileTypes:true});
+      const recipes=new Set(entries.filter(e=>e.isFile()&&e.name.endsWith('.simulation.json')).map(e=>e.name));
+      for(const entry of entries){if(++scanned>10000||models.length>=500){truncated=true;return;}if(entry.isSymbolicLink()||entry.name.startsWith('.')||['node_modules','build','data','vendor','.git'].includes(entry.name))continue;const full=path.join(dir,entry.name);if(entry.isDirectory()&&entry.name==='engineering'){const nested=path.join(full,'models');try{const stat=await fs.lstat(nested);if(stat.isDirectory()&&!stat.isSymbolicLink())await walk(nested,depth+1);}catch(error){if(error.code!=='ENOENT')throw error;}continue;}if(entry.isDirectory())await walk(full,depth+1);else if(entry.isFile()&&/(?:\.(?:mo|sysml|cir|scad)|\.stf\.json)$/i.test(entry.name)){const stat=await fs.stat(full);
+        const recipe=entry.name.replace(/\.(mo|sysml|cir)$/i,'.simulation.json');
+        const recipePath=recipes.has(recipe)?path.relative(ws,path.join(dir,recipe)):null;
+        models.push({path:path.relative(ws,full),...(recipePath?{recipePath}:{}),language:languageOf(entry.name.toLowerCase()),bytes:stat.size,modifiedAt:stat.mtime.toISOString()});}}}if(!(await fs.stat(start)).isDirectory())throw fail('Model listing path must be a directory');await walk(start,0);return {models:models.sort((a,b)=>a.path.localeCompare(b.path)),truncated};},
     readModel,
     async saveModel(args={},ctx={}){if(args.expectedHash!==undefined&&args.expectedHash!==null&&(typeof args.expectedHash!=='string'||!/^[a-f0-9]{64}$/.test(args.expectedHash)))throw fail('Invalid expectedHash: use JSON null (not the string \"null\") for a new file, or the 64-character SHA-256 returned by read_professional_model','INVALID_HASH');const ws=workspace(args.projectId),relative=modelPath(args.path);if(relative.startsWith('engineering/professional/'))throw fail('Recorded execution inputs and evidence cannot be edited; save a new working model');sourceContent(args.content);aborted(ctx.signal);return exclusive(args.projectId+':'+relative,async()=>{
       const target=safePath(ws,relative,{write:true});let previous=null;try{const stat=await fs.stat(target);if(!stat.isFile()||stat.size>MAX_SOURCE)throw fail('Existing model must be a regular file under 2 MB');previous=await fs.readFile(target,'utf8');}catch(error){if(error.code!=='ENOENT')throw error;}

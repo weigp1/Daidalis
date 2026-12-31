@@ -245,7 +245,10 @@ def professional(request):
         for name,value in parameters.items():
             defines += ['-D',name+'='+json.dumps(value)]
         argv += defines
-        argv += ['-o','daidalis_geometry.stl' if operation=='simulate' else 'daidalis_geometry.csg',main]
+        # OpenSCAD 2021.01 resolves relative CSG and STL destinations from
+        # different directories when the input is in a project subdirectory.
+        output=WORK/('daidalis_geometry.stl' if operation=='simulate' else 'daidalis_geometry.csg')
+        argv += ['-o',str(output),main]
     else:
         model=request.get('modelName','')
         if not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*',model):
@@ -288,10 +291,11 @@ def professional(request):
             success=success and (WORK/'daidalis_result.raw').is_file()
             if success:spice_csv(WORK/'daidalis_result.raw')
     elif tool=='openscad':
-        output=WORK/('daidalis_geometry.stl' if operation=='simulate' else 'daidalis_geometry.csg')
-        success=success and output.is_file() and output.stat().st_size>10 and 'ERROR:' not in diagnostics
+        success=success and output.is_file() and output.stat().st_size>0 and 'ERROR:' not in diagnostics
+        if not success and not diagnostics.strip():
+            diagnostics='OpenSCAD did not generate a nonempty '+output.suffix+' file'
         if success and operation=='simulate':
-            preview=run(['xvfb-run','-a','openscad','--imgsize=1280,800',*defines,'-o','daidalis_preview.png',main],min(request.get('timeoutMs',600000)/1000,600))
+            preview=run(['xvfb-run','-a','openscad','--imgsize=1280,800',*defines,'-o',str(WORK/'daidalis_preview.png'),main],min(request.get('timeoutMs',600000)/1000,600))
             diagnostics+=preview['stdout']+preview['stderr']
             png=WORK/'daidalis_preview.png'
             success=success and preview['code']==0 and png.is_file() and png.read_bytes()[:8]==b'\x89PNG\r\n\x1a\n' and 'ERROR:' not in preview['stderr']

@@ -1,0 +1,6 @@
+loadFile("Sedan.mo");
+getErrorString();
+checkModel(Sedan);
+getErrorString();
+buildModelFMU(Sedan, version="2.0", fmuType="cs", platforms={"static"});
+getErrorString();

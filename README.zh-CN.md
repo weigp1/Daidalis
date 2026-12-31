@@ -64,7 +64,11 @@ Daidalis 希望把与编程 Agent 协作的方式带到系统工程中。你可�
 | **外部 MCP** | 项目级 stdio 与 Streamable HTTP 连接 | 各专业工具仍需单独配置和验收 |
 | **文档与证据** | Markdown、源码、CSV/JSON 表格与曲线、有界 GeoJSON 预览 | 已登记的作业证据只读 |
 
-在项目 Library 打开 [Sedan.appearance.sysml](examples/electric-sedan/Sedan.appearance.sysml)，选择 **实物预览**。已绘制实体的外包尺寸是 4,730 × 2,140 × 1,487.5 mm。`battery`、`inverter`、`motor` 与同目录 [Sedan.fmu](examples/electric-sedan/Sedan.fmu) 的输出同名，`SedanSystem::launch` 跑 60 秒起步；[trajectory.csv](examples/electric-sedan/trajectory.csv) 是这份 FMU 的仿真轨迹。[Sedan.stl](examples/electric-sedan/Sedan.stl) 和 [Sedan.png](examples/electric-sedan/Sedan.png) 来自同一次 OpenSCAD 作业。
+打开 [OpenSCAD 参数化示例](examples/scad/README.md)，可渲染带槽安装板、带轮和扭转容器，调整参数，检查 STL 网格和 Z 轴裁切效果，并下载原生彩色预览。
+
+[多领域仿真示例](examples/simulation-suite/README.md)包含冷却、阻尼振动、水箱排放和 RC 充电，可将求解输出与解析解逐点对照。每个模型用同名的 `.simulation.json` 声明信号单位和工程判据。[FMI 示例](docs/electric-vehicle-simulation.md)对照了 60 秒闭环工况的 FMI 和 Modelica 结果。
+
+在项目 Library 打开 [Sedan.appearance.sysml](examples/electric-sedan/Sedan.appearance.sysml)，选择 **实物预览**。
 
 点选零件可查看毫米尺寸并跳到 SysML 声明。预览器用 `centerX/Y/Z` 定位零件，Z 轴向上。`shape = "loft"` 表示沿 X 轴连接一组截面，每个截面给出上下缘的宽度和高度，可再声明横向偏移和肩线。车轮定义用 `axis = "Y"` 指定车轴方向。修改模型并刷新文件即可更新整车外形。
 

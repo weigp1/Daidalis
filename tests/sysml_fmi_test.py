@@ -30,6 +30,39 @@ def digest(data):
 
 
 class PureRunnerTests(unittest.TestCase):
+    def test_experiment_rejects_invalid_defaults(self):
+        for key, value in [('stepSize', 0), ('tolerance', -1), ('startTime', float('nan')),
+                           ('stopTime', float('inf'))]:
+            with self.subTest(field=key), self.assertRaisesRegex(ValueError, key):
+                sysml_fmi.resolve_experiment({}, {key: value}, {})
+
+    def test_capped_csv_spans_the_run_and_matches_actual_endpoint(self):
+        count = sysml_fmi.MAX_TRAJECTORY_ROWS + 123
+        result = [{'time': i, 'x': -i} for i in range(count)]
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / 'trajectory.csv'
+            written = sysml_fmi.write_trajectory(result, ['x'], target)
+            lines = target.read_text().splitlines()
+        self.assertEqual(written, sysml_fmi.MAX_TRAJECTORY_ROWS)
+        self.assertEqual(len(lines), written + 1)
+        self.assertEqual(lines[1], '0.0,0.0')
+        self.assertEqual(lines[-1], f'{count-1}.0,-{count-1}.0')
+        times = [float(line.split(',')[0]) for line in lines[1:]]
+        self.assertTrue(all(a < b for a, b in zip(times, times[1:])))
+
+    def test_actual_communication_times_are_separate_from_requested_step(self):
+        experiment = {'startTime': 2.0, 'stopTime': 3.0, 'stepSize': 0.01}
+        result = [{'time': t} for t in (2.0, 2.25, 2.25, 2.5, 3.0)]
+        timing = sysml_fmi.trajectory_timing(result, experiment)
+        self.assertEqual(timing['minInterval'], 0.25)
+        self.assertEqual(timing['maxInterval'], 0.5)
+        self.assertEqual(timing['repeatedTimes'], 1)
+        self.assertTrue(timing['complete'])
+        self.assertFalse(sysml_fmi.trajectory_timing(result[:-1], experiment)['complete'])
+        for invalid in (2.5, float('nan')):
+            with self.assertRaisesRegex(ValueError, 'time'):
+                sysml_fmi.trajectory_timing(result + [{'time': invalid}], experiment)
+
     def test_multiline_tool_variable_bindings(self):
         source='''calc def C {\n  in stopTime :\n    Real = 1.0 {\n      @ToolVariable { name = "fmi:stopTime"; }\n    }\n  return x : Real[1] { @ToolVariable { name = "x"; } }\n}\n'''
         self.assertEqual(sysml_fmi.experiment_from_model(source), {'stopTime': 1.0})

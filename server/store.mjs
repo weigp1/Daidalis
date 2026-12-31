@@ -25,8 +25,12 @@ function seedDemoReplayProject(store) {
   // as a live session and files appear only when the timeline reveals them.
   const staged=path.join(folder,'.daidalis','replay-assets','electric-sedan');
   fs.mkdirSync(staged,{recursive:true});
+  // Keep the historical timeline pinned even when the runnable example advances.
+  const baseline=path.join(sourceDir,'.replay-baseline');
   for(const entry of entries){
-    const from=path.join(sourceDir,entry.name),to=path.join(staged,entry.name);
+    if(entry.name==='.replay-baseline')continue;
+    const archived=path.join(baseline,entry.name);
+    const from=fs.existsSync(archived)?archived:path.join(sourceDir,entry.name),to=path.join(staged,entry.name);
     if(entry.isDirectory()){try{fs.cpSync(from,to,{recursive:true});}catch{/* skip directories that cannot be copied */}continue;}
     try{fs.copyFileSync(from,to);}catch{/* skip files that cannot be copied */}
     if(entry.name==='replay.json')try{fs.copyFileSync(from,path.join(folder,'replay.json'));}catch{}

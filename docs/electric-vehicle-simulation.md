@@ -1,85 +1,43 @@
 # 电动轿车起步仿真
 
-示例文件在 [examples/electric-sedan](../examples/electric-sedan)。在项目 Library 打开 `Sedan.sysml`，用同目录的 `Sedan.recorded.json` 和 `trajectory.csv` 回放。播放条拖动的是同一条 60 秒记录，指标卡、结构图、流向图和三维整车使用同一个采样时刻。外形打开 `Sedan.appearance.sysml` 的 **实物预览**。
+在项目 Library 打开 [Sedan.sysml](../examples/electric-sedan/Sedan.sysml)，切换到「仿真」并选择「查看已记录轨迹」。回放读取同目录的 [Sedan.recorded.json](../examples/electric-sedan/Sedan.recorded.json) 和 [trajectory.csv](../examples/electric-sedan/trajectory.csv)，无需启动求解器。
 
-下面按这条记录看两个时刻：加速指令切到 60 kW 的 **8.0 s**，以及仿真结束 **60.0 s**。
+![60 秒时的回放控制、信号曲线与判据](assets/sedan-timeline.png)
 
-## 这条轨迹在算什么
+## 检查一次起步
 
-`Sedan.mo` 描述一次 60 秒起步。三个输出与界面单位一致：
+这份记录覆盖 0 到 60 秒，每 0.08 秒输出一次，共 751 行。下表保留模型的原始单位，电池荷电状态 0.8 表示 80%。
 
-| 信号 | 含义 | 单位 | 初值 |
-| --- | --- | --- | --- |
-| `battery` | 荷电状态 | % | 80 |
-| `inverter` | 逆变器交流功率 | kW | 5.76 |
-| `motor` | 车速 | km/h | 0 |
+| 时刻 | battery · 荷电状态 | inverter · 电功率 (W) | motor · 车速 (m/s) |
+| --- | ---: | ---: | ---: |
+| 0 s | 0.8 | 4000 | 0 |
+| 8 s | 0.798371 | 60000 | 17.7118 |
+| 60 s | 0.793447 | 7353.91 | 20.000 |
 
-直流功率指令 `command` 的单位是 W。前 8 秒从 6 kW 线性升到 60 kW，8 到 20 秒保持 60 kW，20 到 32 秒降到 18 kW，之后维持 12 kW。逆变器功率是指令乘以效率 0.96，没有一阶滞后。驱动力有 4800 N 上限，阻力包含滚阻和风阻。荷电状态按直流指令和 60 kWh 电池容量下降。车速由 `motor = 3.6 * speed` 换成 km/h。
+[动力学模型](../examples/electric-sedan/Sedan.mo) 的功率指令在前 5 秒从 4 kW 增加到 60 kW，20 秒降至 12 kW，35 秒启用速度反馈和限幅制动，目标为 20 m/s。两条求解路径均通过原有 8 项判据。演示项目保留历史工况，其中固定功率控制的末速为 25.709 m/s，超过 23 m/s 上限。详细假设、几何和原始作业见[交付与验证报告](../examples/electric-sedan/电动轿车交付与验证报告.md)。
 
-```modelica
-command = if time < 8 then 6000 + 6750*time else if time < 20 then 60000 else if time < 32 then 18000 else 12000;
-inverter = etaInv*command/1000;
-motor = 3.6*speed;
-der(battery) = -100*command/capacity;
-```
+## 回放与采样
 
-实验从 0 到 60 秒，步长 0.1 秒，共 601 行。
+- 从末尾点「播放」会从头开始，播到最后一行自动暂停。可选 0.25× 到 8×。拖动滑块或点左右箭头会暂停，逐帧可区分同一时间戳的多个样本。
+- 播放使用实际时间戳，显示当前时刻之前或恰在该时刻的最近样本，不插值。时间缺失、倒退或全部相同时按序号回放，1× 每秒 10 行。
+- 曲线保留分桶极值。缺失值显示为「—」，曲线在缺失处断开。最小、最大、终值与变化量取自当前加载的轨迹。展开全部可查看内部变量。
+- 作业预览最多 5,000 行，保留首尾和各列全局极值。FMI 导出超过 20,000 行时按序号等距抽样并保留首尾，执行回执记录原行数。对于这种抽样导出，依据 CSV 计算的全程最小值、最大值和均值判据会标为未判定。抽样可能遗漏短暂事件，检查时请区分预览统计、导出文件和原始判据。单独加载的记录 CSV 上限为 20,000 行、40 列。
 
-| 时刻 | 直流指令 | battery | inverter | motor |
-| --- | --- | --- | --- | --- |
-| 0 s | 6 kW | 80 % | 5.76 kW | 0 km/h |
-| 8.0 s | 切到 60 kW | 79.8790 % | 57.6 kW | 55.5542 km/h |
-| 60 s | 12 kW | 79.2901 % | 11.52 kW | 96.7485 km/h |
+## 重新运行
 
-## 和整车模型如何对应
+配置好 FMI 执行环境后，在「仿真设置」中核对 FMU 路径与分析名 `ElectricSedan::LaunchAnalysis`。开始时间、结束时间、步长和相对容差可单独覆盖，留空沿用模型或 FMU 默认值。覆盖项需在模型中有对应的 `@ToolVariable` 输入。点击「运行 FMI 仿真」会提交新作业。请求步长与实际输出间隔可能不同，例如这份记录请求步长为 0.01 秒。
 
-`Sedan.appearance.sysml` 里已绘制实体的外包尺寸是 4,730 × 2,140 × 1,487.5 mm。四条轮胎半径 330 mm、宽 220 mm，中心在 X = ±1,400 mm、Y = ±825 mm、Z = 330 mm。与 FMU 输出同名的三件：
+### 用同一组判据对照两条求解路径
 
-- `battery` 中心在 X = 0 mm、Z = 350 mm，尺寸 2,200 × 1,200 × 140 mm
-- `inverter` 中心在 X = 1,550 mm、Z = 780 mm，尺寸 450 × 520 × 150 mm
-- `motor` 是沿 Y 轴的圆柱，中心在 X = 1,470 mm、Z = 510 mm，半径 170 mm、高 600 mm
+[记录清单](../examples/electric-sedan/Sedan.recorded.json) 中的 `criteria` 保存判据定义，`checks` 保存回放时显示的历史判定。前者取自[原始作业](../examples/electric-sedan/engineering/professional/professional_6ff354f067d04d7ebeb9d88f583ca532/result.json) 的 8 项判据。工作台仅提交变量、指标、比较符、目标值、容差和判据 ID，由服务端根据新作业的数据重新计算。
 
-`Sedan.sysml` 里 `flow of Power` 从 `battery.electricalPower` 到 `inverter.electricalPower`，`flow of Torque` 从 `inverter.shaftTorque` 到 `motor.shaftTorque`。`LaunchFMU` 调用同目录的 `Sedan.fmu`，停止时间 60 秒、步长 0.1 秒。`SedanSystem::launch` 的 `rangeCheck` 要求结束时 `battery` 在 79 到 80、`inverter` 在 11 到 12、`motor` 在 50 到 100。`verdicts.json` 里这条判据 `holds` 为 true，结束值是 79.2901 %、11.52 kW、96.7485 km/h。
+1. 在隔离的 rootless broker 部署中打开 `Sedan.sysml`，展开「工程判据」检查阈值。运行 FMI 仿真，核对实际输出间隔、覆盖时段和判据表。右侧下载按钮可获取本次作业的原始 CSV。
+2. 从「其他模型」打开 `Sedan.mo`。当同目录有同名 SysML 和记录清单时，可勾选「本次运行重新计算以下判据」。Modelica 默认关闭这一选项，以免将其他模型的目标误用于本次实验。
+3. 工作台从单个可识别的 Modelica 数值型 `annotation(experiment(...))` 预填参数。核对本例为 0 到 60 秒、6,000 个输出区间、相对容差 1e-6，点击「运行仿真」。事件点会增加实际输出行数。
+4. 对照两个作业的 `final-speed-high`。两条轨迹末速都应接近 20 m/s，并满足 23 m/s 上限。验收脚本还检查最后 5 秒的采样是否都在目标值 ±0.01 m/s 内。仿真能执行、数据完整和工程要求满足是三项独立判断。
 
-回放读的是已保存的 601 行 FMPy 轨迹，打开示例时不再求解。
+### 开源实现与验收
 
-## 播放如何带动各个视图
+本项目固定使用 [OpenSysML](https://github.com/Open-MBEE/OpenSysML) 0.12.1 和 [FMPy](https://github.com/CATIA-Systems/FMPy) 0.3.32。实现核对了安装包中的 `opensysml/fmi_runner.py::run` 和 `fmpy/simulation.py::simulate_fmu`、`simulateCS`。OpenSysML 参考执行器传入 `step_size`。FMPy 在协同仿真中根据 `output_interval` 安排通信点，未显式指定输出间隔时可能自动放大间隔。为保持两次计算一致，工作台记录实测时间戳，并单独校验首尾是否覆盖请求时段。固定通信步长无法落在指定终点时，作业保留轨迹和失败诊断。
 
-拖动时间或点播放时，四个表面读的是同一行采样：
-
-- 指标卡的「当前」和迷你曲线上的竖线跟着采样移动。终值、最小、最大、变化量始终是整段轨迹的统计。时间读数固定一位小数并占住宽度，「时间」和单位 `s` 不会随数字长短左右跳。
-- 结构图把同名零件 `battery`、`inverter`、`motor` 按该信号在最小到最大之间的位置着色，越接近本段峰值越深。
-- 流向图沿电池、逆变器、电机往下画 `connect` 和 `flow`。电池到逆变器的标注取荷电状态的当前值，逆变器到电机的标注取功率的当前值。线的粗细随该数值相对峰值的比例变化。
-- 三维视图里这三件零件按同样的比例换成绿色发光。车身其余部分的亮度跟着车速：速度越高，车身越亮。左下角读数同时给出名称、当前值和单位。
-
-## 8.0 秒：指令切到 60 kW
-
-直流指令切到 60 kW，逆变器功率是 57.6 kW，车速 55.5542 km/h，荷电状态 79.8790 %。迷你曲线上的竖线停在这一采样。
-
-![播放条和记录标记](assets/electric-vehicle-simulation/launch-banner.png)
-
-![8.0 秒的三张指标卡，列名是 battery、inverter、motor。](assets/electric-vehicle-simulation/launch-signals.png)
-
-![时间停在 8.0 s。读数宽度固定，单位 s 留在滑块右侧。](assets/electric-vehicle-simulation/launch-transport.png)
-
-结构图框出三个同名零件，颜色按该信号在本段最小到最大之间的位置变化。
-
-![8.0 秒的结构图，battery、inverter、motor 按当前信号深浅着色。](assets/electric-vehicle-simulation/launch-structure.png)
-
-![8.0 秒的流向。电池到逆变器取荷电状态，逆变器到电机取功率。](assets/electric-vehicle-simulation/launch-flow.png)
-
-电池、逆变器和电机按当前比例换成绿色发光，车身其余部分的亮度跟着车速。左下角读出名称、当前值和单位。
-
-![8.0 秒的三维整车。](assets/electric-vehicle-simulation/launch-vehicle.png)
-
-## 60.0 秒：仿真结束
-
-直流指令是 12 kW，逆变器 11.52 kW，车速 96.7485 km/h，荷电状态 79.2901 %。竖线停在每条曲线的末端，当前值与终值相同。这三个终值都落在 `rangeCheck` 里。
-
-![60.0 秒的指标卡。终值落在 rangeCheck 内。](assets/electric-vehicle-simulation/settle-signals.png)
-
-![60.0 秒的三维整车。](assets/electric-vehicle-simulation/settle-vehicle.png)
-
-## 这些图说明到哪一步
-
-曲线、着色和读数来自 `examples/electric-sedan/trajectory.csv`，也就是 `Sedan.fmu` 的这次协同仿真。外形是 `Sedan.appearance.sysml` 和 `Sedan.scad` 里的同一组实体，动力学是 `Sedan.mo` 的方程。它把功率指令、逆变器功率、车速和荷电状态连到同一辆车上看。这是概念设计记录，不代替实车试验。
+[Chromium 验收脚本](../tests/ui-sedan-fmi.mjs) 适用于含浏览器、OpenModelica、SysML FMI 工具和本例兼容 FMU 的隔离测试部署。当前示例 FMU 中的原生二进制为 Linux ARM64。把脚本放在应用容器的 `tests` 目录后运行 `node tests/ui-sedan-fmi.mjs`。脚本会新建托管项目，仅复制输入与记录清单，执行两次求解，核对判据、下载哈希、回放和窄屏布局。首行日志给出容器内临时证据目录。重新创建容器前请保存该目录。
