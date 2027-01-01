@@ -1,6 +1,6 @@
 # 电动轿车起步仿真
 
-在项目 Library 打开 [Sedan.sysml](../examples/electric-sedan/Sedan.sysml)，切换到「仿真」并选择「查看已记录轨迹」。回放读取同目录的 [Sedan.recorded.json](../examples/electric-sedan/Sedan.recorded.json) 和 [trajectory.csv](../examples/electric-sedan/trajectory.csv)，无需启动求解器。
+在「Models → 工作台 → 切换或新建模型」中打开 [Sedan.sysml](../examples/electric-sedan/Sedan.sysml)，切换到「仿真」并选择「查看已记录轨迹」。回放读取同目录的 [Sedan.recorded.json](../examples/electric-sedan/Sedan.recorded.json) 和 [trajectory.csv](../examples/electric-sedan/trajectory.csv)，无需启动求解器。
 
 ![60 秒时的回放控制、信号曲线与判据](assets/sedan-timeline.png)
 
@@ -32,7 +32,7 @@
 [记录清单](../examples/electric-sedan/Sedan.recorded.json) 中的 `criteria` 保存判据定义，`checks` 保存回放时显示的历史判定。前者取自[原始作业](../examples/electric-sedan/engineering/professional/professional_6ff354f067d04d7ebeb9d88f583ca532/result.json) 的 8 项判据。工作台仅提交变量、指标、比较符、目标值、容差和判据 ID，由服务端根据新作业的数据重新计算。
 
 1. 在隔离的 rootless broker 部署中打开 `Sedan.sysml`，展开「工程判据」检查阈值。运行 FMI 仿真，核对实际输出间隔、覆盖时段和判据表。右侧下载按钮可获取本次作业的原始 CSV。
-2. 从「其他模型」打开 `Sedan.mo`。当同目录有同名 SysML 和记录清单时，可勾选「本次运行重新计算以下判据」。Modelica 默认关闭这一选项，以免将其他模型的目标误用于本次实验。
+2. 从「切换或新建模型」打开 `Sedan.mo`。当同目录有同名 SysML 和记录清单时，可勾选「本次运行重新计算以下判据」。Modelica 默认关闭这一选项，以免将其他模型的目标误用于本次实验。
 3. 工作台从单个可识别的 Modelica 数值型 `annotation(experiment(...))` 预填参数。核对本例为 0 到 60 秒、6,000 个输出区间、相对容差 1e-6，点击「运行仿真」。事件点会增加实际输出行数。
 4. 对照两个作业的 `final-speed-high`。两条轨迹末速都应接近 20 m/s，并满足 23 m/s 上限。验收脚本还检查最后 5 秒的采样是否都在目标值 ±0.01 m/s 内。仿真能执行、数据完整和工程要求满足是三项独立判断。
 

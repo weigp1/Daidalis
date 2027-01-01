@@ -68,7 +68,9 @@ Daidalis 希望把与编程 Agent 协作的方式带到系统工程中。你可�
 
 [多领域仿真示例](examples/simulation-suite/README.md)包含冷却、阻尼振动、水箱排放和 RC 充电，可将求解输出与解析解逐点对照。每个模型用同名的 `.simulation.json` 声明信号单位和工程判据。[FMI 示例](docs/electric-vehicle-simulation.md)对照了 60 秒闭环工况的 FMI 和 Modelica 结果。
 
-在项目 Library 打开 [Sedan.appearance.sysml](examples/electric-sedan/Sedan.appearance.sysml)，选择 **实物预览**。
+**Overview** 用于查看对话、文件和报告。**Models** 用于编辑模型、浏览 SysML 工程和查看作业记录。
+
+从 **Overview → Library** 打开 [Sedan.appearance.sysml](examples/electric-sedan/Sedan.appearance.sysml)，在 **Models** 中选择 **实物预览**。
 
 点选零件可查看毫米尺寸并跳到 SysML 声明。预览器用 `centerX/Y/Z` 定位零件，Z 轴向上。`shape = "loft"` 表示沿 X 轴连接一组截面，每个截面给出上下缘的宽度和高度，可再声明横向偏移和肩线。车轮定义用 `axis = "Y"` 指定车轴方向。修改模型并刷新文件即可更新整车外形。
 

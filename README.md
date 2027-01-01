@@ -77,7 +77,9 @@ Open the [OpenSCAD examples](examples/scad/README.md) to render a slotted bracke
 
 Run the [simulation suite](examples/simulation-suite/README.md) to compare cooling, mechanical vibration, tank drainage and RC charging against analytical solutions. Each model has a sibling `.simulation.json` with signal units and acceptance criteria. The [FMI example](docs/electric-vehicle-simulation.md) compares a 60 s closed-loop run with native Modelica.
 
-Open [Sedan.appearance.sysml](examples/electric-sedan/Sedan.appearance.sysml) in the project Library and select **实物预览**.
+Use **Overview** for conversations, files and reports. Use **Models** to edit models, inspect SysML projects and review jobs.
+
+Open [Sedan.appearance.sysml](examples/electric-sedan/Sedan.appearance.sysml) from **Overview → Library**. In **Models**, select **实物预览**.
 
 Click a solid to inspect its dimensions in millimetres and jump to the SysML declaration. In this viewer's geometry convention, `centerX/Y/Z` place an item with Z up. A `shape = "loft"` item contains cross sections along X, each with lower and upper widths and elevations. Optional lateral offsets and shoulder dimensions describe curved sides. The wheel definitions set `axis = "Y"`. Editing the model and refreshing the file regenerates the assembly.
 
